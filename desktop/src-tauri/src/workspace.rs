@@ -5,7 +5,7 @@
 //! - สร้าง worktree แล้วลงทะเบียนเป็น workspace ให้อัตโนมัติ
 
 use crate::error::{AppError, Result};
-use crate::state::{Store, User, Workspace, WS_ROOT_ID};
+use crate::state::{Store, User, Workspace, WS_DEFAULT_ID, WS_ROOT_ID};
 use md5::{Digest, Md5};
 use std::path::{Path, PathBuf};
 
@@ -64,6 +64,80 @@ pub fn can_manage(ws: Option<&Workspace>, user: Option<&User>, auth_off: bool) -
     }
     let Some(user) = user else { return false };
     user.role == "admin" || ws.owner.as_deref() == Some(user.name.as_str())
+}
+
+/// ตรวจชื่อโฟลเดอร์ที่จะสร้าง — ชั้นเดียว ไม่มีพาท ไม่ใช่ . / ..
+pub fn validate_new_dir_name(name: &str) -> Result<()> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err(AppError::msg("กรอกชื่อโฟลเดอร์"));
+    }
+    if n.contains('/') || n.contains('\\') || n == "." || n == ".." {
+        return Err(AppError::msg("ชื่อโฟลเดอร์ไม่ถูกต้อง (ใช้ชื่อชั้นเดียวเท่านั้น)"));
+    }
+    Ok(())
+}
+
+/// ตรวจพาธสัมพัทธ์ที่ใช้สร้าง/ย้าย — อนุญาตซ้อนกันได้ (a/b/c) แต่ห้ามหลุดราก
+///
+/// ต่างจาก `validate_new_dir_name` (ชื่อชั้นเดียว) — ตัวนี้ใช้กับ path ที่มีโฟลเดอร์ข้างใน
+pub fn validate_rel_path(path: &str) -> Result<()> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err(AppError::msg("กรอกชื่อโฟลเดอร์"));
+    }
+    if p.starts_with('/') || p.starts_with('\\') || p.contains(':') {
+        return Err(AppError::msg(
+            "พาธไม่ถูกต้อง (ใช้พาธสัมพัทธ์ในโปรเจกต์ เช่น src/components)",
+        ));
+    }
+    for seg in p.split(['/', '\\']) {
+        if seg.is_empty() {
+            return Err(AppError::msg("พาธไม่ถูกต้อง (มีช่วงว่างเกินไป)"));
+        }
+        if seg == "." || seg == ".." {
+            return Err(AppError::msg("พาธไม่ถูกต้อง (ห้ามใช้ . หรือ ..)"));
+        }
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            return Err(AppError::msg("ชื่อไม่ถูกต้อง (ห้ามลงท้ายด้วยจุดหรือช่องว่าง)"));
+        }
+        if seg.chars().any(|c| "<>:\"|?*".contains(c)) {
+            return Err(AppError::msg("ชื่อไม่ถูกต้อง (มีอักขระที่ Windows ไม่อนุญาต)"));
+        }
+    }
+    Ok(())
+}
+
+/// โฟลเดอร์เริ่มต้น — ที่อยู่ของแชทที่ไม่ผูกกับโปรเจกต์ (แชททั่วไป)
+/// อยู่ใต้ `<data_dir>/general` และถูกสร้างให้อัตโนมัติเมื่อใช้ครั้งแรก
+pub fn default_dir(store: &Store) -> PathBuf {
+    store.dir.join("general")
+}
+
+/// ข้อมูลโปรเจกต์เริ่มต้น (ไม่ถูกลงทะเบียนในไฟล์ — สร้างสดทุกครั้ง)
+pub fn default_workspace(store: &Store) -> Workspace {
+    let dir = default_dir(store);
+    let _ = std::fs::create_dir_all(&dir);
+    Workspace {
+        id: WS_DEFAULT_ID.to_string(),
+        name: "ทั่วไป".to_string(),
+        dir: dir.to_string_lossy().to_string(),
+        owner: None,
+    }
+}
+
+/// รายการโปรเจกต์ทั้งหมดที่ฝั่ง UI เห็น = [โฟลเดอร์เริ่มต้น] + registry
+pub fn all_workspaces(store: &Store) -> Vec<Workspace> {
+    let mut list = vec![default_workspace(store)];
+    list.extend(load_workspaces(store));
+    list
+}
+
+/// โฟลเดอร์เริ่มต้นของ store (ไม่ต้องผ่าน registry)
+pub fn ensure_default_dir(store: &Store) -> PathBuf {
+    let dir = default_dir(store);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// โหลด registry (seed ครั้งแรก = โฟลเดอร์ตัวแอป)
@@ -242,11 +316,15 @@ const TREE_SKIP: &[&str] = &[
 ];
 
 /// รายการโฟลเดอร์ยอดชั้นเดียว (lazy-load)
+/// — ข้ามไฟล์/โฟลเดอร์ที่ซ่อน (ขึ้นต้นด้วยจุด) + โฟลเดอร์ใน TREE_SKIP (ตรงกับเว็บ)
 pub fn list_dir(dir: &Path) -> Result<Vec<(String, bool, u64)>> {
     let mut out: Vec<(String, bool, u64)> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
         if TREE_SKIP.contains(&name.as_str()) {
             continue;
         }
@@ -293,5 +371,49 @@ mod tests {
         assert!(can_access(Some(&ws), Some(&alice), false));
         assert!(!can_access(Some(&ws), Some(&bob), false));
         assert!(can_access(Some(&ws), None, true));
+    }
+
+    #[test]
+    fn default_workspace_is_first_and_lives_in_general_dir() {
+        let base = std::env::temp_dir().join(format!("ta-ws-default-{}", std::process::id()));
+        let store = Store::new(base.clone());
+        let list = all_workspaces(&store);
+        assert_eq!(list[0].id, WS_DEFAULT_ID);
+        assert!(list[0].dir.ends_with("general"));
+        // โฟลเดอร์เริ่มต้นถูกสร้างให้อัตโนมัติ
+        assert!(default_dir(&store).is_dir());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn new_dir_name_must_be_single_level() {
+        assert!(validate_new_dir_name("my-folder").is_ok());
+        assert!(validate_new_dir_name("").is_err());
+        assert!(validate_new_dir_name("  ").is_err());
+        assert!(validate_new_dir_name("a/b").is_err());
+        assert!(validate_new_dir_name("a\\b").is_err());
+        assert!(validate_new_dir_name("..").is_err());
+        assert!(validate_new_dir_name(".").is_err());
+    }
+
+    #[test]
+    fn rel_path_allows_nesting_but_blocks_escape() {
+        // ซ้อนกันได้
+        assert!(validate_rel_path("src").is_ok());
+        assert!(validate_rel_path("src/components").is_ok());
+        assert!(validate_rel_path("a/b/c/d").is_ok());
+        assert!(validate_rel_path("src\\components").is_ok());
+        // ห้ามหลุดราก / พาธแบบ absolute / ชื่อผิด
+        assert!(validate_rel_path("").is_err());
+        assert!(validate_rel_path("   ").is_err());
+        assert!(validate_rel_path("../evil").is_err());
+        assert!(validate_rel_path("a/../../evil").is_err());
+        assert!(validate_rel_path("a/../b").is_err());
+        assert!(validate_rel_path("/etc").is_err());
+        assert!(validate_rel_path("C:\\Windows").is_err());
+        assert!(validate_rel_path("a//b").is_err());
+        assert!(validate_rel_path("a/./b").is_err());
+        assert!(validate_rel_path("name.").is_err());
+        assert!(validate_rel_path("na*me").is_err());
     }
 }

@@ -1,23 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
-import { store, type StoreState } from "../store";
-import type { EvalEntry, Rule, SkillEntry, TreeEntry } from "../types";
+import Icon from "./icons";
+import type { EvalEntry, Rule, SkillEntry } from "../types";
 
 const TITLES: Record<string, string> = {
-  playbook: "📓 Playbook — กฎที่เรียนรู้จากความล้มเหลว",
-  skills: "🧱 Skill library — tool ที่สร้างเอง",
-  evals: "🎯 Eval checklists — รูปแบบงานที่ผ่านแล้ว",
-  rules: "📝 กฎของฉัน (AGENTS.md)",
-  files: "🗂 โครงสร้างไฟล์",
-  checkpoints: "🔒 Checkpoints — ดู diff / ย้อนกลับ",
+  playbook: "Playbook — กฎที่เรียนรู้จากความล้มเหลว",
+  skills: "Skill library — tool ที่สร้างเอง",
+  evals: "Eval checklists — รูปแบบงานที่ผ่านแล้ว",
+  rules: "กฎของฉัน (AGENTS.md)",
+  checkpoints: "Checkpoints — ดู diff / ย้อนกลับ",
 };
 
 export default function Drawer({
-  state,
   panel,
   onClose,
 }: {
-  state: StoreState;
   panel: string | null;
   onClose: () => void;
 }) {
@@ -27,8 +24,8 @@ export default function Drawer({
     <aside className="drawer">
       <div className="drawer-head">
         <h3>{TITLES[panel] ?? panel}</h3>
-        <button className="ghost" onClick={onClose}>
-          ✕
+        <button className="ghost" onClick={onClose} aria-label="ปิด">
+          <Icon name="close" size={14} />
         </button>
       </div>
       <div className="drawer-body">
@@ -36,7 +33,6 @@ export default function Drawer({
         {panel === "skills" && <SkillsPanel />}
         {panel === "evals" && <EvalsPanel />}
         {panel === "rules" && <RulesPanel />}
-        {panel === "files" && <FilesPanel state={state} />}
         {panel === "checkpoints" && <CheckpointsPanel />}
       </div>
     </aside>
@@ -92,7 +88,7 @@ function CheckpointsPanel() {
       {openId && diff === null && <div className="empty">กำลังโหลด diff…</div>}
       {openId && diff && (
         <button className="ghost" onClick={() => (setOpenId(null), setDiff(null))}>
-          ← กลับไปรายการ
+          <Icon name="back" size={12} /> กลับไปรายการ
         </button>
       )}
       {openId &&
@@ -135,13 +131,13 @@ function CheckpointsPanel() {
           <div className="card" key={c.id}>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <span style={{ flex: 1 }}>
-                {c.kind === "run" ? "🧪 run" : "📄 file"} · {c.fileCount} ไฟล์
+                {c.kind === "run" ? "run" : "file"} · {c.fileCount} ไฟล์
               </span>
               <button className="ghost" onClick={() => void open(c.id)}>
                 ดู diff
               </button>
               <button className="ghost" onClick={() => void restore(c.id)}>
-                ↩ ย้อนกลับ
+                <Icon name="refresh" size={12} /> ย้อนกลับ
               </button>
             </div>
             <div className="meta">
@@ -313,98 +309,14 @@ function RulesPanel() {
       />
       <div style={{ display: "flex", gap: 8, marginTop: 9 }}>
         <button className="primary" onClick={() => void save()}>
-          💾 บันทึก
+          บันทึก
         </button>
-        {saved && <span className="badge">บันทึกแล้ว ✓</span>}
-      </div>
-    </>
-  );
-}
-
-function FilesPanel({ state }: { state: StoreState }) {
-  const [path, setPath] = useState("");
-  const [entries, setEntries] = useState<TreeEntry[]>([]);
-  const [preview, setPreview] = useState<{ path: string; content: string } | null>(null);
-  const ws = state.settings.workspaceId ?? "";
-
-  const load = useCallback(
-    async (p: string) => {
-      if (!ws) return;
-      try {
-        const r = await api.listTree(ws, p);
-        setEntries(r.entries ?? []);
-        setPath(p);
-      } catch {
-        setEntries([]);
-      }
-    },
-    [ws]
-  );
-
-  useEffect(() => {
-    void load("");
-  }, [load]);
-
-  const open = async (name: string, isDir: boolean) => {
-    const full = path ? `${path}/${name}` : name;
-    if (isDir) {
-      await load(full);
-      return;
-    }
-    try {
-      const r = await api.readFile(ws, full);
-      setPreview({ path: full, content: r.content });
-    } catch {
-      setPreview(null);
-    }
-  };
-
-  if (preview)
-    return (
-      <>
-        <div style={{ display: "flex", gap: 8, marginBottom: 9 }}>
-          <span className="badge" style={{ flex: 1 }}>
-            {preview.path}
+        {saved && (
+          <span className="badge">
+            <Icon name="check" size={12} /> บันทึกแล้ว
           </span>
-          <button
-            className="ghost"
-            onClick={() => {
-              void api
-                .writeFile(ws, preview.path, preview.content)
-                .then(() => store.updateSettings({}));
-              setPreview(null);
-            }}
-          >
-            💾 บันทึก
-          </button>
-          <button className="ghost" onClick={() => setPreview(null)}>
-            ย้อนกลับ
-          </button>
-        </div>
-        <textarea
-          className="editor"
-          style={{ minHeight: 420 }}
-          value={preview.content}
-          onChange={(e) => setPreview({ ...preview, content: e.target.value })}
-        />
-      </>
-    );
-
-  return (
-    <>
-      {path && (
-        <button className="ghost" onClick={() => void load(path.split("/").slice(0, -1).join("/"))}>
-          ↑ ขึ้น
-        </button>
-      )}
-      {entries.map((e) => (
-        <div className="tree-row" key={e.name} onClick={() => void open(e.name, e.dir)}>
-          <span>{e.dir ? "📁" : "📄"}</span>
-          <span>{e.name}</span>
-          {!e.dir && <span className="size">{e.size} B</span>}
-        </div>
-      ))}
-      {entries.length === 0 && <div className="empty">โฟลเดอร์ว่าง</div>}
+        )}
+      </div>
     </>
   );
 }

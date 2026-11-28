@@ -43,6 +43,12 @@ global.fetch = async (url, opts = {}) => {
     if (!u.includes("/models") && Array.isArray(body.tools)) toolListsSeen.push(body.tools.map((t) => t.function?.name));
     for (const m of body.messages || []) if (m.role === "tool") toolResultsSeen.push(String(m.content || ""));
     const lastUser = [...(body.messages || [])].reverse().find((m) => m.role === "user")?.content || "";
+    // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป (ไม่ให้ไหลไป main loop)
+    const sysTxt = (body.messages || []).find((m) => m.role === "system")?.content || "";
+    if (/affect reader/.test(sysTxt)) {
+      const msg = (lastUser.split("NEW MESSAGE:\n")[1] || "").trim();
+      return { status: 200, ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }) } }] }), text: async () => "" };
+    }
     if (lastUser === "FORCE_MEMBER_COMMAND" && !(body.messages || []).some((m) => m.role === "tool"))
       return { ...mockLlmResponse("answer"), text: async () => sseToolCallFrom("run_command", { command: "echo must-not-run" }) };
     if (u.includes("/models")) return { status: 200, ok: true, json: async () => ({ data: [] }) };

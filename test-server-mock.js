@@ -114,6 +114,12 @@ global.fetch = async (url, opts = {}) => {
     if (body.model.endsWith(":online")) return llmResponse("1. WebGPU overview â€” https://example.com/x â€” Chromium & Firefox ship it.");
     const lastUser = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
     const count = body.messages.filter((m) => m.role === "assistant").length;
+    // ---- AFFECT ชั้น LLM (รอบ #11) — ไม่นับเป็น LLM call ของ loop หลัก ----
+    const sys = body.messages.find((m) => m.role === "system")?.content || "";
+    if (/affect reader/.test(sys)) {
+      const msg = (lastUser.split("NEW MESSAGE:\n")[1] || "").trim();
+      return llmResponse(JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }));
+    }
     llmCalls.push({ at: Date.now(), task: lastUser, turn: count });
     const script = /SLOW STOP TEST/i.test(lastUser) ? SLOW_SCRIPT
       : /ORDER TEST/i.test(lastUser) ? ORDER_SCRIPT

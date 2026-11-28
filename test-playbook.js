@@ -47,6 +47,12 @@ global.fetch = async (url, init = {}) => {
     if (String(body.model || "").endsWith(":online")) {
       return resp({ error: { message: "Insufficient credits. Buy at settings/credits or use sk-or-v1-SECRETSHOULDNTBELOGGED." } }, 402);
     }
+    // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป ไม่กิน script ของ loop หลัก
+    if (/affect reader/.test(sys)) {
+      const u = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
+      const msg = (u.split("NEW MESSAGE:\n")[1] || "").trim();
+      return resp({ choices: [{ message: { content: JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }) } }] });
+    }
     // orchestrator script จริง: 0) web_search 1) web_search (query ต่างกัน เลี่ยง dedupe) 2) final
     const n = assistantCount++;
     if (n === 0) return resp(reply(null, [{ id: "c1", type: "function", function: { name: "web_search", arguments: JSON.stringify({ query: "test q1" }) } }]));

@@ -143,8 +143,14 @@ impl LlmClient {
                     let status = res.status().as_u16();
                     if status == 401 || status == 403 {
                         let t = res.text().await.unwrap_or_default();
+                        // บอกวิธีแก้ให้ชัด (ไม่ปล่อย error ดิบ 401)
+                        let hint = if key.trim().is_empty() {
+                            " — ไม่พบ API key (ใส่ key ในหน้าต่าง \"บัญชี\" หรือตั้ง OPENROUTER_API_KEY)"
+                        } else {
+                            " — key ไม่ถูกต้องหรือหมดอายุ (ใส่ key ใหม่ในหน้าต่าง \"บัญชี\")"
+                        };
                         return Err(LlmError::Fatal(format!(
-                            "Auth failed (HTTP {status}): {}",
+                            "Auth failed (HTTP {status}): {}{hint}",
                             clip(&t, 200)
                         )));
                     }
@@ -174,7 +180,7 @@ impl LlmClient {
         cfg: &Config,
         body: &Value,
         signal: &Arc<AtomicBool>,
-        on_retry: &mut dyn FnMut(&str),
+        on_retry: &mut (dyn FnMut(&str) + Send),
     ) -> Result<LlmMessage> {
         let mut attempt = 1usize;
         loop {
@@ -226,8 +232,8 @@ impl LlmClient {
         cfg: &Config,
         body: &Value,
         signal: &Arc<AtomicBool>,
-        on_delta: &mut dyn FnMut(Option<&str>),
-        on_retry: &mut dyn FnMut(&str),
+        on_delta: &mut (dyn FnMut(Option<&str>) + Send),
+        on_retry: &mut (dyn FnMut(&str) + Send),
     ) -> Result<LlmMessage> {
         let mut attempt = 1usize;
         loop {

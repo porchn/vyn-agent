@@ -77,10 +77,12 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 7. ทุกไฟล์ state ใหม่ต้องเข้า `\.gitignore` (agent-events.jsonl, agent_playbook.json, .agent_memory.json, .openrouter_key, reports/*)
 
 ## 5. ขั้นตอนต่อต้องลอง features เพิ่ม (idea bank, ทำทีหลังได้)
-- Progressive disclosure: **skills โหลดรายละเอียดเมื่อถูก trigger** (มาจาก Anthropic Skills / OpenHands) — ตัว Topic Fileหลัง events ครั้งว่า refactor
-- Spec-driven task แบบ Kiro (requirements → design → tasks) สำหรับงานเขียนโปรแกรมใหญ่
-- Streaming tool-output (unท เราแสดงแค่ answer ล่าว)
-- DOM/perplexity อยากซื้อ/หาประกาย code search API อิสระ (ตอนติ้งจาก credits หมด)
+- [x] Progressive disclosure: **skills โหลดรายละเอียดเมื่อถูก trigger** (มาจาก Anthropic Skills / OpenHands) — ✅ รอบ 10 (2026-11-22): skill ที่ตรงงานโหลด schema เต็ม · ที่เหลืออยู่ใน `SKILL CATALOG` (1 บรรทัด/skill) + tool `skill_load` ที่โหลดเต็มแล้ว**ใช้ต่อใน run เดียวกัน** (live-spec) — คู่ Rust `skills.rs` ↔ JS `research-agent.js`
+- [x] Spec-driven task แบบ Kiro (requirements → design → tasks) สำหรับงานเขียนโปรแกรมใหญ่ — ✅ รอบ 10: ปุ่ม `📐 สเปก` + `SPEC_RULES` (REQUIREMENTS 2-5 → DESIGN 2-5 → TASKS 3-8 → `save_plan` ครั้งเดียว → รออนุมัติ) · ใช้ event `plan` เดิม ไม่เพิ่ม event type
+- [x] Streaming tool-output (เราแสดงแค่ answer ล่าว) — ✅ รอบ 10: ทุก tool ที่จบจะ emit log `  ← {tool}: {preview}` (1 บรรทัด ≤240 ตัวอักษร) ผ่าน event `log` เดิม
+- [ ] DOM/perplexity อยากซื้อ/หาประกาย code search API อิสระ (ตอนติ้งจาก credits หมด) — **ยังไม่ทำ** (ต้องซื้อบริการ)
+- [x] **AFFECT ชั้น LLM**: ให้โมเดลตัดสินใจเรื่องอารมณ์/คำขอแทน regex — ✅ รอบ 11 (2026-11-26): จับคำด่าแบบอ้อมค้อมที่ word list จับไม่ได้ · แยก "บ่น" ออกจาก "ขอแก้บั๊กนี้" ได้ · fallback เป็น regex อัตโนมัติเมื่อ LLM พัง/ช้า · cache SHA-256 ในเครื่อง · ตั้ง `affectModel` แยกได้ (ว่าง = โมเดลหลัก) — คู่ Rust `affect_llm.rs` ↔ JS `affect-llm.js`
+- [ ] **วัดความฉลาดจริง**: รัน benchmark งานจริง 20 งานในโปรเจกต์นี้ + วัด (ผ่าน/ครั้ง, token, เวลา, จำนวนครั้งที่ต้องแก้มือ) — ต่อจากรอบ 11 (ตอนนี้รู้แค่ว่า "กรอบฉลาดพอแล้ว แต่ความฉลาดยังติดที่โมเดล")
 
 ## 6. ทดสอบเมื่อทำวงจร (ยังต้องทำเมื่อ implement แต่ละอัน)
 - mock: (a) push event → jsonl เพิ่มถูกบรรทัด (b) run มี error → regen shot playbook ใหม่จริง: (b2) rule 402 ถูกแทรก tag provider/402 (c) run ซ้ำใน system prompt มี rule จริง (d) dedupe: run เดิมไม่สร้าง rule ซ้ำ (e) UI แสดง playbook chips
@@ -98,7 +100,7 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 | Claude Code/Cursor/Cline (2026 survey) | checkpoint/rollback, plan mode + approve, AGENTS.md rules, cost badge — มาตรฐานของ agent ที่ "ใช้งานจริงจูงใจ" | (web research v15) |
 
 ## 8. ความสะดวกในการใช้งาน (Tier 1) — ✅ เสร็จรอบเดียวกับ v15 (2026-10-25)
-- [x] 🖥 Desktop shell zero-dep: `agent-app.vbs` (probe server → auto บูต → `msedge --app` หน้าต่างสแตนด์อโลน) + `Research Agent.lnk` บน Desktop
+- [x] 🖥 Desktop shell: **เวอร์ชัน Rust (Tauri v2)** ใน `desktop/` แทน shell แบบ VBS/Edge เดิม (ลบ `agent-app.vbs` แล้ว) — native window, IPC แทน SSE, UI เขียนใหม่ React+TS
 - [x] 🔒 Checkpoints + diff review: snapshot อัตโนมัติก่อน file_edit/file_write/run_command → UI 🔒 ดู diff แยกสี + ย้อนกลับ (30 ก้อนล่าสุด, `AGENT_NO_CHECKPOINTS=1` ปิด)
 - [x] 📋 Plan mode: ปุ่ม 📋 → research-only → SSE การ์ดแผน → ปุ่มอนุมัติใน UI → `plan_done` ทีละขั้น
 - [x] 📝 AGENTS.md: กฎผู้ใช้บังคับก่อน อ่านทุก run — UI แก้ได้ผ่านปุ่ม 📝 (ไม่ต้องแตะไฟล์)

@@ -42,6 +42,12 @@ global.fetch = async (url, opts = {}) => {
   const count = body.messages.filter((m) => m.role === "assistant").length;
   if (/agent's own eval curator/.test(sys)) return llmResponse("");
   if (/agent's own reflector/.test(sys)) return llmResponse("tools: test rule");
+  // ---- AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป + ไม่ให้ปนกับ mainSys ----
+  if (/affect reader/.test(sys)) {
+    const u = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
+    const msg = (u.split("NEW MESSAGE:\n")[1] || "").trim();
+    return llmResponse(JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }));
+  }
   llmCalls.push({ task: [...body.messages].reverse().find((m) => m.role === "user")?.content || "" });
   if (sysPush) mainSys.push(sys);
   const lastUser = llmCalls[llmCalls.length - 1].task || "";

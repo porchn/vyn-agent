@@ -137,15 +137,20 @@ pub struct Sessions {
 
 impl Default for Sessions {
     fn default() -> Self {
+        Sessions {
+            map: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl Sessions {
+    /// โหลด session ที่บันทึกไว้จาก data dir (ให้รอดการ restart แอป)
+    pub fn load(store: &Store) -> Self {
         let mut map = HashMap::new();
-        if let Ok(raw) = std::fs::read_to_string("agent_sessions.json") {
-            if let Ok(saved) = serde_json::from_str::<HashMap<String, Session>>(&raw) {
-                let now = crate::agent::playbook::now_ms();
-                for (sid, s) in saved {
-                    if s.exp > now {
-                        map.insert(sid, s);
-                    }
-                }
+        let now = crate::agent::playbook::now_ms();
+        for (sid, s) in store.load_sessions() {
+            if s.exp > now {
+                map.insert(sid, s);
             }
         }
         Sessions {

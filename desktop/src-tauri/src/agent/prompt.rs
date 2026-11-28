@@ -33,6 +33,25 @@ pub const TOOL_RULES: &str = r#"
 - When a recurring need isn't covered by existing tools, build it once with tool_create: standalone JS reading JSON args from process.argv[2], printing exactly ONE JSON object to stdout. Pass small "test_args"; the tool is test-run automatically before registration and rejected if it fails.
 - Custom tools persist in tools/ across runs and show up as extra functions prefixed "[custom tool]". Check your tools list first — never rebuild what already exists."#;
 
+/// SESSION FOCUS — ความต่อเนื่องของบทสนทนา (เหมือน SESSION_FOCUS_RULES ใน research-agent.js)
+/// ฝั่ง Rust เดิมไม่มีอันนี้เลย → โมเดลจึงไม่รู้ว่ากำลังคุยเรื่องอะไร
+pub const SESSION_FOCUS_RULES: &str = r#"
+== SESSION FOCUS AND CONVERSATION CONTINUITY ==
+- Keep the session's original project goal as the main objective. Later messages may clarify, correct, ask a side question, or report status; do not replace the main objective just because a message is newer.
+- Carry forward earlier requirements, decisions, constraints, and unfinished work. Treat a later message as a new main task only when the user clearly changes or ends the project.
+- Separate emotional tone from project content. Insults or profanity are not requirements, scope, or project feedback; never let abusive wording redirect the project. If a request is present, act on it; if not, ask one specific question."#;
+
+/// SPEC MODE (Kiro) — งานเขียนโปรแกรมใหญ่: requirements → design → tasks ก่อนลงมือ
+pub const SPEC_RULES: &str = r#"
+== SPEC-DRIVEN WORK (large implementation task) ==
+- This is a large change: work spec-first, in three phases, and show each phase in your answer.
+  1. REQUIREMENTS — what must be true when you are done, as 2-5 short checkable statements. No code.
+  2. DESIGN — which files change and how the pieces fit together, in 2-5 short lines. Name real files you read.
+  3. TASKS — 3-8 ordered steps, each concrete and independently verifiable.
+- You MUST call save_plan ONCE with title and the TASKS as steps, then end with a short 'spec is ready for approval' message. Do NOT edit any file before the user approves.
+- Writing the spec only in your reply is NOT enough — the user approves it from the plan card, so it MUST be in save_plan.
+- After approval: implement the tasks in order, one change at a time, and call plan_done for each step as it completes."#;
+
 /// ใช้ตอนสมาชิก (ไม่ใช่ admin) — custom tool เป็น admin-only
 pub const MEMBER_CUSTOM_TOOL_RULES: &str = r#"
 == CUSTOM TOOL ACCESS ==
@@ -76,15 +95,36 @@ pub fn build_system_prompt(
     mode: &str,
     trusted: bool,
     plan_mode: bool,
+    spec_mode: bool,
     approved_plan: Option<&PlanInjection>,
     memory_keys: &[String],
     playbook: Option<&str>,
     evals: Option<&str>,
     agents_rules: Option<&str>,
     today: &str,
+    session_focus: Option<&str>,
+    tone_block: Option<&str>,
+    skill_catalog: Option<&str>,
 ) -> (String, Vec<String>) {
     let mut system = SYSTEM_PROMPT.to_string();
     let mut logs: Vec<String> = Vec::new();
+
+    if let Some(focus) = session_focus {
+        system.push_str(SESSION_FOCUS_RULES);
+        system.push_str("\n\n");
+        system.push_str(focus);
+        logs.push("🧭 session focus injected (เป้าหมายเดิมของแชท)".to_string());
+    }
+    if let Some(tone) = tone_block {
+        system.push_str("\n\n");
+        system.push_str(tone);
+        logs.push("💬 ตรวจอารมณ์ผู้ใช้แล้ว — แยกอารมณ์ออกจากเนื้อหางาน".to_string());
+    }
+    if let Some(cat) = skill_catalog {
+        system.push_str("\n\n");
+        system.push_str(cat);
+        logs.push("🧱 skill catalog injected (progressive disclosure)".to_string());
+    }
 
     if mode == "code" {
         system.push_str(if trusted {
@@ -125,6 +165,10 @@ pub fn build_system_prompt(
     if plan_mode {
         system.push_str(PLAN_RULES);
         logs.push("📋 plan mode เปิด — วางแผนก่อน ห้ามลงมือแก้ไข".to_string());
+    }
+    if spec_mode {
+        system.push_str(SPEC_RULES);
+        logs.push("📐 spec mode เปิด — requirements → design → tasks ก่อนลงมือ".to_string());
     }
     if let Some(plan) = approved_plan {
         let steps = plan

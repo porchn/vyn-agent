@@ -40,6 +40,11 @@ global.fetch = async (url, opts = {}) => {
       llmCalls.push({ kind: "eval", task: lastUser });
       return llmResponse(EVAL_REPLIES[0]);
     }
+    // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป ไม่นับเป็น call ของ loop หลัก
+    if (/affect reader/.test(sys)) {
+      const msg = (lastUser.split("NEW MESSAGE:\n")[1] || "").trim();
+      return llmResponse(JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }));
+    }
     llmCalls.push({ kind: "main", task: lastUser, turn: count, tools: (body.tools || []).map((t) => t.function.name) });
     if (/SUCCESS REPORT TASK/.test(lastUser)) {
       if (count === 0) return llmResponse(null, [toolCall("t1", "web_search", { query: "a" }), toolCall("t2", "web_search", { query: "b" })]);

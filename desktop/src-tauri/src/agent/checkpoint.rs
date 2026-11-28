@@ -15,12 +15,15 @@ pub const MAX_PROJECT_FILES: usize = 120;
 pub const DIFF_MAX_LINES: usize = 600;
 
 /// โฟลเดอร์/ไฟล์ที่ข้าม (เหมือน CKPT_SKIP ใน JS)
-const SKIP_DIRS: &[&str] = &["node_modules", ".git", "agent_checkpoints", "tools", "skills", "reports"];
-const SKIP_FILES: &[&str] = &[
-    ".agent_memory.json",
-    ".openrouter_key",
-    "agent-app.vbs",
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    "agent_checkpoints",
+    "tools",
+    "skills",
+    "reports",
 ];
+const SKIP_FILES: &[&str] = &[".agent_memory.json", ".openrouter_key", "agent-app.vbs"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CkptFile {
@@ -71,14 +74,9 @@ fn is_skipped(rel: &str) -> bool {
     false
 }
 
+/// ไฟล์ข้อความที่จะสำรอง — ใช้ TEXT_EXT ชุดเดียวกับ JS
 fn is_text_file(path: &Path) -> bool {
-    let name = path.to_string_lossy().to_lowercase();
-    [
-        ".md", ".txt", ".json", ".csv", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".py", ".sh",
-        ".bat", ".ps1", ".yml", ".yaml", ".html", ".htm", ".css",
-    ]
-    .iter()
-    .any(|e| name.ends_with(e))
+    crate::agent::exec::is_text_ext(path)
 }
 
 // ---------------------------------------------------------------------
@@ -129,7 +127,13 @@ fn add_backup(store: &Store, abs: &Path, rec: &mut CkptRecord) {
 // snapshot
 // ---------------------------------------------------------------------
 /// snapshot ไฟล์เดียว (ก่อน file_edit / file_write)
-pub fn snapshot_one(store: &Store, abs: &Path, kind: &str, run_id: &str, root: &Path) -> Option<CkptRecord> {
+pub fn snapshot_one(
+    store: &Store,
+    abs: &Path,
+    kind: &str,
+    run_id: &str,
+    root: &Path,
+) -> Option<CkptRecord> {
     let mut rec = CkptRecord {
         id: new_id(),
         ts: crate::agent::playbook::now_ms(),

@@ -6,6 +6,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AgentEvent,
   EvalEntry,
@@ -32,8 +33,18 @@ export interface AskInput {
   history?: { role: string; content: string }[];
   mode?: "research" | "code";
   planMode?: boolean;
+  /** โหมดสเปก (Kiro): requirements → design → tasks ก่อนลงมือ */
+  specMode?: boolean;
+  /** โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก */
+  affectModel?: string;
   approvedPlan?: PlanPayload;
   ws?: string;
+  /** session id (ถ้าล็อกอินอยู่ — run จะใช้ key ส่วนตัวของผู้ใช้) */
+  sid?: string | null;
+  /** id ของแชทเจ้าของงาน — คิว/สัญญาณแยกตามแชท (แชทอื่นไม่ต้องรอ) */
+  chat?: string;
+  /** id ของ run (ผูก event กลับแชทได้ทันที ไม่ต้องเดา) */
+  runId?: string;
 }
 
 export function ask(input: AskInput): Promise<string> {
@@ -45,13 +56,19 @@ export function ask(input: AskInput): Promise<string> {
     history: input.history ?? null,
     mode: input.mode ?? null,
     planMode: input.planMode ?? false,
+    specMode: input.specMode ?? false,
+    affectModel: input.affectModel ?? null,
     approvedPlan: input.approvedPlan ?? null,
     ws: input.ws ?? null,
+    sid: input.sid ?? null,
+    chat: input.chat ?? null,
+    runId: input.runId ?? null,
   });
 }
 
-export function stopRun(): Promise<void> {
-  return invoke<void>("stop_run");
+/** หยุดงานของแชทที่ระบุ (ไม่ระบุ = หยุดทุกแชท) */
+export function stopRun(chat?: string): Promise<void> {
+  return invoke<void>("stop_run", { chat: chat ?? null });
 }
 
 /** ฟัง event จาก agent — คืนฟังก์ชันสำหรับ unsubscribe */
@@ -84,12 +101,73 @@ export function listTree(ws: string, path: string): Promise<{ path: string; entr
   return invoke("list_tree", { ws, path });
 }
 
+/** สร้างโฟลเดอร์ใหม่ภายในโปรเจกต์ — path ซ้อนกันได้ เช่น "src/components" */
+export function createDir(ws: string, path: string): Promise<{ ok: boolean; name: string; path: string }> {
+  return invoke("create_dir", { ws, path });
+}
+
+/** เปลี่ยนชื่อไฟล์/โฟลเดอร์ในโปรเจกต์ */
+export function renamePath(
+  ws: string,
+  path: string,
+  name: string
+): Promise<{ ok: boolean; name: string; path: string }> {
+  return invoke("rename_path", { ws, path, name });
+}
+
+/** ลบไฟล์/โฟลเดอร์ในโปรเจกต์ (โฟลเดอร์ลบทั้งก้อน) */
+export function deletePath(ws: string, path: string): Promise<{ ok: boolean }> {
+  return invoke("delete_path", { ws, path });
+}
+
+/** ย้ายไฟล์/โฟลเดอร์เข้าโฟลเดอร์อื่น (to = "" = รากโปรเจกต์) */
+export function movePath(
+  ws: string,
+  path: string,
+  to: string
+): Promise<{ ok: boolean; path: string }> {
+  return invoke("move_path", { ws, path, to });
+}
+
+/** ให้ AI ตั้งชื่อแชทจากบริบทการคุย + ชื่อโปรเจกต์ */
+export function suggestTitle(input: {
+  task: string;
+  context?: string;
+  project?: string;
+  model?: string;
+  sid?: string | null;
+}): Promise<string> {
+  return invoke<string>("suggest_title", {
+    task: input.task,
+    context: input.context ?? null,
+    project: input.project ?? null,
+    model: input.model ?? null,
+    sid: input.sid ?? null,
+  });
+}
+
 export function readFile(ws: string, path: string): Promise<{ content: string }> {
   return invoke<{ content: string }>("read_file", { ws, path });
 }
 
 export function writeFile(ws: string, path: string, content: string): Promise<{ ok: boolean }> {
   return invoke<{ ok: boolean }>("write_file", { ws, path, content });
+}
+
+/**
+ * เปิดหน้าต่างเลือกโฟลเดอร์แบบ native (แทน /api/pick-directory ของเว็บ)
+ * คืน path ที่เลือก หรือ null ถ้าผู้ใช้กดยกเลิก
+ */
+export async function pickDirectory(startingPath?: string): Promise<string | null> {
+  const picked = (await open({
+    directory: true,
+    multiple: false,
+    title: "เลือกโฟลเดอร์โปรเจกต์",
+    defaultPath: startingPath || undefined,
+  })) as string | string[] | null;
+  if (typeof picked === "string") return picked;
+  if (Array.isArray(picked) && picked.length) return picked[0];
+  return null;
 }
 
 // ---------------------------------------------------------------------
@@ -198,7 +276,7 @@ export function logout(sid?: string): Promise<void> {
   return invoke<void>("logout", { sid: sid ?? null });
 }
 
-export function whoami(sid?: string): Promise<unknown> {
+export function whoami(sid?: string | null): Promise<unknown> {
   return invoke("whoami", { sid: sid ?? null });
 }
 
@@ -218,11 +296,15 @@ export function setApiKey(sid: string, orKey: string): Promise<void> {
   return invoke<void>("set_api_key", { sid, orKey });
 }
 
-export function getApiKeyInfo(sid?: string): Promise<{
+export function getApiKeyInfo(sid?: string | null): Promise<{
   hasUserKey: boolean;
   userKeyTail: string;
   hasServerKey: boolean;
   serverKeyTail: string;
+  /** ที่มาของ key ของเครื่อง (เช่น file:D:\...\.openrouter_key) */
+  keySource?: string;
+  /** โฟลเดอร์ที่แอปเก็บ state + key ของเครื่อง */
+  dataDir?: string;
 }> {
   return invoke("get_api_key_info", { sid: sid ?? null });
 }

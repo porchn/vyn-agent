@@ -341,6 +341,7 @@
           <span id="planSlot"></span>
           <span class="composer-spacer"></span>
           <label class="model-wrap">โมเดล<select id="model" class="ctl"><option value="">กำลังโหลดโมเดล…</option></select></label>
+          <label class="model-wrap" title="โมเดลที่ใช้อ่านอารมณ์ผู้ใช้ (แยกจากโมเดลหลัก) — ตั้งโมเดลเร็วไว้จะเร็วขึ้น · ว่าง = ใช้โมเดลหลัก">อารมณ์<select id="affectModel" class="ctl"><option value="">ตามโมเดลหลัก</option></select></label>
         </div>
       </div>
     </div>
@@ -427,7 +428,7 @@
 <script>
 /* ================= state + sessions (like OpenCode) ================= */
 const $ = (id) => document.getElementById(id);
-const chat = $("chat"), go = $("go"), modelSel = $("model"), main = $("main"), promptBar = $("bar");
+const chat = $("chat"), go = $("go"), modelSel = $("model"), affectModelSel = $("affectModel"), main = $("main"), promptBar = $("bar");
 
 /* ================= v17: auth (setup/login/register) — บังคับก่อนดูอะไร ---------------- */
 (async () => {
@@ -884,7 +885,26 @@ planBtn.className = "composer-mode";
 planBtn.title = "โหมดวางแผน: agent เสนอแผนก่อน → คุณกดอนุมัติในแชต → agent ลงมือตามแผน";
 planBtn.textContent = "📋 แผน: ปิด";
 planBtn.className = "ctl pb-badge";
-planBtn.onclick = () => { planOn = !planOn; planBtn.textContent = planOn ? "📋 แผน: เปิด" : "📋 แผน: ปิด"; };
+planBtn.onclick = () => {
+  planOn = !planOn;
+  // แผนกับสเปกเป็นคนละโหมด — เปิดแผนต้องปิดสเปก
+  if (planOn) { specOn = false; specBtn.textContent = "📐 สเปก: ปิด"; }
+  planBtn.textContent = planOn ? "📋 แผน: เปิด" : "📋 แผน: ปิด";
+};
+
+/* ================= §5 spec mode (Kiro): requirements → design → tasks ================= */
+let specOn = false;
+const specBtn = document.createElement("button");
+specBtn.type = "button";
+specBtn.className = "ctl pb-badge";
+specBtn.title = "โหมดสเปก (Kiro): agent เขียน requirements → design → tasks ก่อนลงมือ → คุณอนุมัติ";
+specBtn.textContent = "📐 สเปก: ปิด";
+specBtn.onclick = () => {
+  specOn = !specOn;
+  // แผนกับสเปกเป็นคนละโหมด — เปิดสเปกต้องปิดแผน
+  if (specOn) { planOn = false; planBtn.textContent = "📋 แผน: ปิด"; }
+  specBtn.textContent = specOn ? "📐 สเปก: เปิด" : "📐 สเปก: ปิด";
+};
 
 const ctxBadge = document.createElement("span");
 ctxBadge.className = "ctl pb-badge";
@@ -1000,7 +1020,7 @@ async function refreshCk() {
 refreshCk();
 
 evBadge.after(ctxBadge, agBadge, ckBadge);
-$("planSlot").appendChild(planBtn);
+$("planSlot").append(planBtn, specBtn);
 
 /* ================= Project Workspace ================= */
 const projectView = $("projectView");
@@ -1575,6 +1595,38 @@ $("keySave").onclick = async () => {
       g.appendChild(o);
     }
     modelSel.appendChild(g);
+    // ---- โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก ----
+    // แสดงทุกโมเดล (ไม่กรอง tool calling) — โมเดลอ่านอารมณ์ไม่ต้องเรียก tool
+    if (affectModelSel) {
+      affectModelSel.innerHTML = "";
+      const adef = document.createElement("option");
+      adef.value = ""; adef.textContent = "ตามโมเดลหลัก";
+      affectModelSel.appendChild(adef);
+      const afree = r.models.filter((m) => m.free).sort((a, b) => (b.context || 0) - (a.context || 0));
+      if (afree.length) {
+        const ag = document.createElement("optgroup");
+        ag.label = "Free (" + afree.length + ")";
+        for (const m of afree) {
+          const o = document.createElement("option");
+          o.value = m.id;
+          o.textContent = m.name;
+          ag.appendChild(o);
+        }
+        affectModelSel.appendChild(ag);
+      }
+      const apaid = r.models.filter((m) => !m.free).sort((a, b) => (b.context || 0) - (a.context || 0));
+      if (apaid.length) {
+        const ag2 = document.createElement("optgroup");
+        ag2.label = "เสียเงิน (" + apaid.length + ")";
+        for (const m of apaid) {
+          const o = document.createElement("option");
+          o.value = m.id;
+          o.textContent = m.name;
+          ag2.appendChild(o);
+        }
+        affectModelSel.appendChild(ag2);
+      }
+    }
     renderSidebar();
   } catch (e) {
     modelSel.disabled = true;
@@ -1607,18 +1659,23 @@ async function run(ov = {}) {
     .slice(0, s.entries.length - 2)
     .filter((e) => e.type === "user" || (e.type === "answer" && e.text))
     .map((e) => ({ role: e.type === "user" ? "user" : "assistant", content: String(e.text) }));
-  // คงประวัติดิบไว้สั้น จนกว่าจะมี session summary ที่บีบอัดข้อมูลสำคัญ
-  const history = conversation.slice(-8);
+  // ⚠️ ส่ง "ดิบ" ให้ agent ตัดเอง (คู่กับ Rust: store.ts ส่ง history ดิบ)
+  //    เดิน slice(-8) ที่นี่ → ทิ้ง anchor (เป้าหมายเดิมของแชท) ก่อน agent จะได้เลือกไว้
+  const history = conversation;
 
   const body = {
     task,
     model: modelSel.value || undefined,
+    // โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
+    affectModel: (affectModelSel && affectModelSel.value) ? affectModelSel.value : undefined,
     history,
     temp: $("temp").value === "" ? undefined : parseFloat($("temp").value),
     maxSteps: parseInt($("steps").value, 10) || undefined,
     mode: $("codeMode").checked ? "code" : undefined,
     // Tier 1 plan mode: รอบวางแผน (agent ห้ามลงมือ) หรือแผนที่อนุมัติแล้ว (ลงมือตามแผน)
     planMode: planOn && !ov.approvedPlan ? true : undefined,
+    // §5 spec mode (Kiro): requirements → design → tasks ก่อนลงมือ
+    specMode: specOn && !ov.approvedPlan ? true : undefined,
     approvedPlan: ov.approvedPlan || undefined,
     // v16: พื้นที่ทำงานที่เลือก (agent จะใช้ root นั้นในการอ่าน/แก้ไฟล์ + run คำสั่ง)
     ws: s.workspaceId || curWs || undefined,

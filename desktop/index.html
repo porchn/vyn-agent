@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Thai Agentic</title>
+    <script>
+      // ใส่ธีมก่อนแอปวาดครั้งแรก (กันการกะพริบสีตอนเปิด)
+      try {
+        var t = localStorage.getItem("ra_theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

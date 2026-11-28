@@ -183,8 +183,18 @@ mod tests {
 
     #[test]
     fn jaccard_dedupes_similar_keywords() {
+        let a = task_words("ระบบสมัครสมาชิก login รหัสผ่าน");
+        let b = task_words("ระบบสมัครสมาชิก login ปลอดภัย");
+        assert!(jac(&a, &b) >= 0.5);
+    }
+
+    /// ภาษาไทยไม่ใช้ช่องว่าง → regex ของ JS นับเป็น 1 token เหมือนกันทั้งสองฝั่ง
+    /// (พฤติกรรมนี้ต้องตรงกับ JS เดิม ไม่งั้น eval เดิมจะค้นหา checklist ไม่เจอ)
+    #[test]
+    fn thai_without_spaces_is_one_token_like_js() {
         let a = task_words("ระบบสมัครสมาชิกล็อกอิน");
         let b = task_words("ระบบสมัครสมาชิก login");
-        assert!(jac(&a, &b) >= 0.5);
+        assert_eq!(a.len(), 1);
+        assert_eq!(jac(&a, &b), 0.0);
     }
 }

@@ -23,9 +23,14 @@ SPARK — ภารกิจของ agent ถูกฝังใน system prom
 - **🗂 ตัวสำรวจไฟล์ (v16)**: ปุ่ม 🗂 เปิด drawer โครงสร้างโปรเจคของพื้นที่ทำงาน (ต้นไม้ lazy-load, คลิกไฟล์ → preview ≤120KB) + 🧪 แผงผล run_command (exit code, ms, output) ใน activity card
 - **🔒 Checkpoints + ย้อนกลับได้ (Tier 1)**: ก่อนทุก `file_edit`/`file_write`/`run_command` จะ snapshot ไฟล์ที่จะโดนแก้ (งานระดับโปรเจกต์ ถึง 120 ไฟล์ย่อ ≤300KB/ไฟล์) → UI ปุ่ม 🔒 ดู **diff แยกสีเป็นบล็อก** + กด **ย้อนกลับ** คืนไฟล์ได้ทันที (หน้าต่าง 30 checkpoint ล่าสุด, `AGENT_NO_CHECKPOINTS=1` ปิด) — v16 เก็บ per-workspace แล้ว
 - **📋 Plan mode (Tier 1)**: สลับปุ่ม 📋 ใน UI → agent ทำแผน (research/อ่านอย่างเดียวห้ามแก้ไฟล์) → เสนอแผนผ่าน SSE เป็นการ์ด ✅/□ ในแชต → ผู้ใช้กด "อนุมัติแผน" → รูป agent ทำทีละขั้นกด `plan_done` เช็คขั้นที่เสร็จจริง
+- **📐 Spec mode (Kiro)**: ปุ่ม 📐 (แยกจากปุ่มแผน — เปิดอันหนึ่งปิดอีกอัน) → งานใหญ่เขียน **REQUIREMENTS → DESIGN → TASKS** ก่อน แล้วเรียก `save_plan` ครั้งเดียวรออนุมัติ (รอบนี้ agent อ่านอย่างเดียว แก้ไฟล์ไม่ได้จนกว่าจะอนุมัติ)
+- **🧠 เข้าใจอารมณ์ + บริบทจริงของแชท**: ข้อความด่าถูก **แยกอารมณ์ออกจากเนื้อหางาน** (ตัดคำหยาบ แต่ไม่แตะโค้ดในโค้ดบล็อก) → ถ้ามีคำขอจริง = รับอารมณ์ 1 ประโยคแล้วลงมือทำต่อ · ถ้าไม่มีคำขอ = ถามกลับ 1 คำถาม (ไม่อธิบายคำด่า ไม่เถียง ไม่ขอโทษซ้ำ) + **SESSION FOCUS** แทรกเป้าหมายเดิมของแชท + ข้อความล่าสุด ทุกรอบ (ประวัติยาวแค่ไหน anchor ก็รอด)
+- **🧠 AFFECT ชั้น LLM (รอบ 11)**: ให้ **โมเดลเป็นผู้ตัดสินใจ** ว่าอารมณ์คืออะไร + มีคำขอจริงไหม + คำขอคืออะไร (จับคำด่าแบบอ้อมค้อมที่ regex จับไม่ได้ · แยก "บ่น" ออกจาก "ขอแก้บั๊กนี้" ได้) → ตั้ง **โมเดลอ่านอารมณ์แยก** ได้ที่ dropdown ข้างโมเดลหลัก (ว่าง = ใช้โมเดลหลัก) · ถ้า LLM พัง/ช้า/ตอบผิดรูป → **fallback เป็น regex อัตโนมัติ** (ไม่มีทางทำให้แอปพัง) · ผลลัพธ์ถูก sanitize คำหยาบซ้ำก่อนส่งต่อเสมอ · cache ในเครื่อง (กันยิงซ้ำตอนกด regenerate)
+- **🧱 Progressive disclosure**: custom tool ที่ตรงกับงานเท่านั้นที่ได้ schema เต็ม · ตัวที่เหลืออยู่แค่ใน `SKILL CATALOG` (1 บรรทัด/skill) แล้วเรียก `skill_load` เพื่อโหลดเต็ม **ใช้ต่อใน run เดียวกันได้เลย**
+- **⏩ ผล tool สด**: ทุก tool ที่จบจะขึ้น log `← {tool}: {ผลย่อ 1 บรรทัด}` ทันที ไม่ต้องรอจนจบ run
 - **📝 AGENTS.md (Tier 1)**: กฎของผู้ใช้ในไฟล์ `AGENTS.md` (อ่านทุก run, บังคับก่อน) — แก้ผ่านปุ่ม 📝 ใน UI ได้เลย (UTF-8, จำกัด 30k chars, `AGENT_AGENTS_FILE` เปลี่ยนตำแหน่งได้)
 - **⛁ ตัวชี้วัด token/บริบท (Tier 1)**: badge ใน UI แสดง token ที่ใช้รวม เทียบ % ของ context window โมเดลที่เลือก ทันทีที่ run จบ
-- **🖥 Desktop app (zero-dep)**: `agent-app.vbs` ดับเบิลคลิกเดียว → ยังไม่มี server จะบูตเองตามหลัง → รอ server พร้อม → เปิด **msedge --app** เป็นหน้าต่างสแตนด์อโลนไม่มี address bar (`Research Agent.lnk` บน Desktop สร้างให้แล้ว ไม่ใช้ npm/Electron ใด ๆ)
+- **🖥 Desktop app (Rust + Tauri v2)**: `desktop/` เป็น native desktop app ที่เขียนด้วย Rust — engine (LLM loop + tools + playbook + evals) พอร์ตเป็น Rust เต็มรูปแบบ, UI เขียนใหม่ด้วย React + TypeScript, สื่อสารผ่าน Tauri IPC (แทน HTTP + SSE ของเวอร์ชัน Node.js) — ไฟล์ state JSON ใช้ร่วมกับเวอร์ชัน JS ได้ สลับกลับไปมาได้โดยไม่เสียข้อมูล
 - **Streaming UI** (SSE): เห็นคำตอบไหลทีละคำ + activity chips (⚡ steps 🔍 🌐 👥 🛠 ⛁ tokens ⚠ errors) + เลข token จริงจาก API ทุก step
 - **Multi-agent**: `research_subagent` spawn ได้ (sub-agent ได้ context สดใหม่ + งบ token ต่ำกว่า) — ใช้เฉพาะเมื่อจำเป็นจริง
 - **Token thrift**: parallel tool calls + dedupe ซ้ำ + trim tool results เก่า (300 chars) + history cap การจัดการ token อย่างเข้มงวด
@@ -67,6 +72,10 @@ node test-auth.js          # v16: setup/login/rate-limit/session + worktree crea
 node test-workspace.js     # v16: per-run root — file_edit/checkpoint/run cwd ลง workspace ที่เลือก (7)
 node test-member.js        # ระบบสมาชิก + workspace ownership + key ส่วนตัว (ต้องว่างพอร์ต 8787; test ไม่ปิด server ให้อัตโนมัติ)
 node test-security-guards.js # SSRF, redirect, IP ranges และ path traversal/symlink guards
+node test-affect-llm.js     # AFFECT ชั้น LLM: prompt · parse JSON แบบเพี้ยน · loose parse · cache · merge · fallback (30)
+node test-affect.js         # อารมณ์ + บริบทจริงของแชท: ตัดคำหยาบ (เก็บ code span) · actionable · focus · reframe (32)
+node test-skills.js         # progressive disclosure: เลือก skill ที่ตรงงาน + catalog + usage + skill_load (11)
+node test-compress.js       # บีบอัดงานแบบ loss-aware (18)
 ```
 
 ## 🗂 โครงสร้าง
@@ -77,7 +86,7 @@ server.js           ← web backend (SSE + task queue + checkpoints/plan/AGENTS 
 security-guards.js  ← ตรวจ public IP/redirect และป้องกัน path หลุด workspace ผ่าน symlink
 ui.html             ← UI ทั้งหมด (single file)
 js-eval-runner.js   ← sandbox runner ของ js_eval (node:vm)
-agent-app.vbs       ← desktop launcher (ตรวจ server → auto บูต → เปิด Edge app window)
+desktop/             ← 🦀 Desktop app เวอร์ชัน Rust (Tauri v2 + React/TS) — ดู docs/rust-port-plan.md
 test-*.js           ← 12 ชุดทดสอบ regression
 docs/project-history.md  ← index เอกสาร + version history
 AGENT-ROADMAP.md    ← roadmap ของระบบ (วงจร 1-3 + Code Mode)

@@ -1,29 +1,124 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { store } from "./store";
 import Sidebar from "./components/Sidebar";
 import TopBar from "./components/TopBar";
 import ChatPane from "./components/ChatPane";
 import InputBar from "./components/InputBar";
 import Drawer from "./components/Drawer";
+import ProjectView from "./components/ProjectView";
+import WorkspaceDialog from "./components/WorkspaceDialog";
+import ProjectPicker from "./components/ProjectPicker";
+import AccountDialog from "./components/AccountDialog";
+
+const LS_SPLIT = "ra_split";
+const SPLIT_MIN = 24;
+const SPLIT_MAX = 76;
 
 export default function App() {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [drawer, setDrawer] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  // สัดส่วนความกว้างของแชท (เปอร์เซ็นต์) เมื่อเปิดแผงโปรเจกต์
+  const [split, setSplit] = useState<number>(() => {
+    const raw = Number(localStorage.getItem(LS_SPLIT));
+    return raw >= SPLIT_MIN && raw <= SPLIT_MAX ? raw : 50;
+  });
+  const benchRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_SPLIT, String(split));
+    } catch {
+      /* localStorage ใช้ไม่ได้ → ไม่ persist (ไม่ crash) */
+    }
+  }, [split]);
 
   useEffect(() => {
     store.init();
     return () => store.dispose();
   }, []);
 
+  // เตือนก่อนปิดแท็บ/สลับแชทถ้ามีไฟล์ที่ยังไม่ได้บันทึก (เหมือนเว็บ)
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (store.hasUnsavedChanges()) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  const onSplitDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragging.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onSplitMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging.current) return;
+    const el = benchRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 1) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    setSplit(Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, pct)));
+  };
+
+  const onSplitUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragging.current = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* pointer อาจถูกปล่อยไปแล้ว */
+    }
+  };
+
+  const projectOpen = state.view === "project";
+
   return (
     <div className="app">
       <Sidebar state={state} />
       <main className="main">
         <TopBar state={state} onOpenPanel={setDrawer} />
-        <ChatPane state={state} />
-        <InputBar state={state} />
+        <div className="bench" ref={benchRef}>
+          {/* ---- แชท: อยู่ตลอดเวลา ---- */}
+          <section
+            className="pane pane-chat"
+            style={{ flexBasis: projectOpen ? `${split}%` : "100%" }}
+          >
+            <ChatPane state={state} onPrompt={setDraft} />
+            <InputBar state={state} draft={draft} setDraft={setDraft} />
+          </section>
+
+          {/* ---- แผงโปรเจกต์: เปิดเป็นครึ่งหนึ่งของพื้นที่แอพ ลากปรับขนาดได้ ---- */}
+          {projectOpen && (
+            <>
+              <div
+                className="splitter"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="ปรับขนาดแชทและโปรเจกต์"
+                title="ลากเพื่อปรับขนาด · ดับเบิลคลิกเพื่อรีเซ็ต 50/50"
+                onPointerDown={onSplitDown}
+                onPointerMove={onSplitMove}
+                onPointerUp={onSplitUp}
+                onPointerCancel={onSplitUp}
+                onDoubleClick={() => setSplit(50)}
+              />
+              <section className="pane pane-project" style={{ flexBasis: `${100 - split}%` }}>
+                <ProjectView state={state} />
+              </section>
+            </>
+          )}
+        </div>
       </main>
-      <Drawer state={state} panel={drawer} onClose={() => setDrawer(null)} />
+      <Drawer panel={drawer} onClose={() => setDrawer(null)} />
+      <WorkspaceDialog state={state} />
+      <ProjectPicker state={state} />
+      <AccountDialog state={state} />
     </div>
   );
 }

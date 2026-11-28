@@ -1,8 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { store, type StoreState } from "../store";
+import Icon from "./icons";
+import ModelPicker, { AffectModelPicker } from "./ModelPicker";
 
-export default function InputBar({ state }: { state: StoreState }) {
-  const [text, setText] = useState("");
+export default function InputBar({
+  state,
+  draft,
+  setDraft,
+}: {
+  state: StoreState;
+  draft: string;
+  setDraft: (v: string) => void;
+}) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   // ส่งด้วย Enter · ขึ้นบรรทัดใหม่ด้วย Shift+Enter
@@ -15,46 +24,119 @@ export default function InputBar({ state }: { state: StoreState }) {
     };
     auto();
     return auto;
-  }, [text]);
+  }, [draft]);
 
+  const queued = state.queuedSessions.includes(state.currentSessionId);
+
+  // ส่งงานของแชทนี้: ถ้าแชทกำลังรัน → งานนี้เข้าคิวของแชทนี้ (ไม่กระทบแชทอื่น)
+  // ถ้าคิวของแชทเต็มแล้ว (มี 1 งานรอ) → ไม่รับเพิ่ม
   const send = async () => {
-    const t = text.trim();
-    if (!t || state.running) return;
-    setText("");
+    const t = draft.trim();
+    if (!t || queued) return;
+    setDraft("");
     await store.send(t);
   };
 
+  const placeholder =
+    state.settings.mode === "code"
+      ? "ส่งงาน dev … อ่าน/แก้ไฟล์, รันคำสั่ง, สร้าง tool ใหม่"
+      : "ส่งงานวิจัยให้ agent …";
+
   return (
     <div className="input-wrap">
-      <div className="input-inner">
-        <textarea
-          ref={ref}
-          rows={1}
-          placeholder="ถามอะไรก็ได้… (Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่)"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        {state.running ? (
-          <button onClick={() => void store.stop()} title="หยุด">
-            ⏹ หยุด
-          </button>
-        ) : (
-          <button className="primary" onClick={() => void send()} disabled={!text.trim()}>
-            ส่ง
-          </button>
-        )}
+      <div className="composer">
+        <div className="input-inner">
+          <textarea
+            ref={ref}
+            rows={1}
+            placeholder={placeholder}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          {state.running ? (
+            <div className="input-actions">
+              <button
+                className="stop-btn"
+                onClick={() => void store.stop()}
+                title="หยุดการทำงานของแชทนี้"
+                aria-label="หยุด"
+              >
+                <Icon name="stop" size={14} />
+              </button>
+              <button
+                className="primary send-btn"
+                onClick={() => void send()}
+                disabled={!draft.trim()}
+                title="ส่งต่อคิว — แชทนี้จะรันต่อเมื่องานก่อนหน้าจบ"
+                aria-label="ส่งต่อคิว"
+              >
+                <Icon name="send" size={15} />
+              </button>
+            </div>
+          ) : queued ? (
+            <span className="queued-chip" title="งานของแชทนี้รอคิวอยู่">
+              <Icon name="queue" size={13} /> รอคิว
+            </span>
+          ) : (
+            <button
+              className="primary send-btn"
+              onClick={() => void send()}
+              disabled={!draft.trim()}
+              title="ส่ง (Enter)"
+              aria-label="ส่ง"
+            >
+              <Icon name="send" size={15} />
+            </button>
+          )}
+        </div>
       </div>
-      <div className="hint">
-        workspace:{" "}
-        {state.workspaces.find((w) => w.id === state.settings.workspaceId)?.dir ?? "—"}
-        {" · "}mode: {state.settings.mode}
-        {" · "}maxSteps: {state.settings.maxSteps}
+
+      <div className="composer-actions">
+        <button
+          className={`composer-mode ${state.settings.planMode ? "on" : ""}`}
+          onClick={() => {
+            const on = !state.settings.planMode;
+            store.updateSettings({
+              planMode: on,
+              // แผนกับสเปกเป็นคนละโหมด — เปิดแผนต้องปิดสเปก
+              ...(on ? { specMode: false } : {}),
+            });
+          }}
+          title="โหมดวางแผน: agent เสนอแผนก่อน → คุณกดอนุมัติในแชต → agent ลงมือตามแผน"
+        >
+          <Icon name="clipboard" size={12} /> แผน
+          {state.settings.planMode ? "เปิด" : "ปิด"}
+        </button>
+        <button
+          className={`composer-mode ${state.settings.specMode ? "on" : ""}`}
+          onClick={() => {
+            const on = !state.settings.specMode;
+            store.updateSettings({
+              specMode: on,
+              // แผนกับสเปกเป็นคนละโหมด — เปิดสเปกต้องปิดแผน
+              ...(on ? { planMode: false } : {}),
+            });
+          }}
+          title="โหมดสเปก (Kiro): agent เขียน requirements → design → tasks ก่อนลงมือ → คุณอนุมัติ"
+        >
+          <Icon name="clipboard" size={12} /> สเปก
+          {state.settings.specMode ? "เปิด" : "ปิด"}
+        </button>
+        <span className="hint">
+          Enter เพื่อส่ง · Shift+Enter เพื่อขึ้นบรรทัดใหม่
+        </span>
+        <span className="spacer" />
+
+        {/* ---- เลือกโมเดล: อยู่ใต้แชท (ปุ่มตัดข้อความ + เมนูเลือก) ---- */}
+        <ModelPicker state={state} />
+        {/* ---- โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก ---- */}
+        <AffectModelPicker state={state} />
       </div>
     </div>
   );

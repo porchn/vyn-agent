@@ -1,0 +1,195 @@
+/* =====================================================================
+   Syntax highlighting tokens + code editor overlay
+   - colors come from CSS variables only (no inline colors in markup)
+   - dark theme is the default, light theme overrides in [data-theme="light"]
+   - the <pre> layer and the <textarea> layer share identical metrics so
+     the highlighted text lines up with the caret of the textarea
+   ===================================================================== */
+
+:root {
+  --syn-comment: #6b7280;
+  --syn-string: #98c379;
+  --syn-number: #d19a66;
+  --syn-keyword: #c678dd;
+  --syn-builtin: #56b6c2;
+  --syn-function: #61afef;
+  --syn-type: #e5c07b;
+  --syn-constant: #d19a66;
+  --syn-operator: #abb2bf;
+  --syn-punct: #7f848e;
+  --syn-tag: #e06c75;
+  --syn-attr: #e5c07b;
+  --syn-property: #61afef;
+  --syn-heading: #61afef;
+  --syn-bold: #e5c07b;
+  --syn-link: #56b6c2;
+  --syn-list: #7c9bff;
+}
+
+[data-theme="light"] {
+  --syn-comment: #6a737d;
+  --syn-string: #22863a;
+  --syn-number: #005cc5;
+  --syn-keyword: #d73a49;
+  --syn-builtin: #6f42c1;
+  --syn-function: #6f42c1;
+  --syn-type: #6f42c1;
+  --syn-constant: #005cc5;
+  --syn-operator: #24292e;
+  --syn-punct: #57606a;
+  --syn-tag: #22863a;
+  --syn-attr: #6f42c1;
+  --syn-property: #005cc5;
+  --syn-heading: #005cc5;
+  --syn-bold: #24292e;
+  --syn-link: #032f62;
+  --syn-list: #e36209;
+}
+
+/* ================= token colors ================= */
+
+.tok-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+.tok-string {
+  color: var(--syn-string);
+}
+.tok-number {
+  color: var(--syn-number);
+}
+.tok-keyword {
+  color: var(--syn-keyword);
+}
+.tok-builtin {
+  color: var(--syn-builtin);
+}
+.tok-function {
+  color: var(--syn-function);
+}
+.tok-type {
+  color: var(--syn-type);
+}
+.tok-constant {
+  color: var(--syn-constant);
+}
+.tok-operator {
+  color: var(--syn-operator);
+}
+.tok-punct {
+  color: var(--syn-punct);
+}
+.tok-tag {
+  color: var(--syn-tag);
+}
+.tok-attr {
+  color: var(--syn-attr);
+}
+.tok-property {
+  color: var(--syn-property);
+}
+.tok-heading {
+  color: var(--syn-heading);
+  font-weight: 700;
+}
+.tok-bold {
+  color: var(--syn-bold);
+  font-weight: 700;
+}
+.tok-link {
+  color: var(--syn-link);
+  text-decoration: underline;
+}
+.tok-list {
+  color: var(--syn-list);
+  font-weight: 700;
+}
+
+/* ================= editor overlay ================= */
+
+.code-editor-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* highlighted layer (behind the textarea) */
+.code-editor-hl {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  margin: 0;
+  padding: 14px 18px;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: var(--fz-sm);
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-align: left;
+}
+
+/* the UA stylesheet gives <code> its own font, that would break alignment */
+.code-editor-hl code {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: inline;
+}
+
+/* editable layer (on top, glyphs are transparent) */
+.code-editor {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 18px;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--fg);
+  resize: none;
+  border: none;
+  outline: none;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: var(--fz-sm);
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+/* scoped rules win over the plain .code-editor rules of styles.css
+   no matter in which order the two stylesheets are loaded */
+.code-editor-wrap .code-editor {
+  background: transparent;
+  color: transparent;
+  caret-color: var(--fg);
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+/* selection must stay readable over the highlighted layer */
+.code-editor-wrap .code-editor::selection {
+  background: rgba(124, 155, 255, 0.28);
+  color: transparent;
+}
+.code-editor-wrap .code-editor::-moz-selection {
+  background: rgba(124, 155, 255, 0.28);
+  color: transparent;
+}

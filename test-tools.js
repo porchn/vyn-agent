@@ -34,6 +34,12 @@ const fakeFetch = async (url, opts = {}) => {
   if (/agent's own reflector/.test(sys)) {
     return mk({ choices: [{ message: { role: "assistant", content: "tools: If tool_create fails its test run, fix the printed error and call tool_create again." } }] });
   }
+  // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป ไม่ให้กิน script ของ loop หลัก
+  if (/affect reader/.test(sys)) {
+    const u = (body.messages || []).filter((m) => m.role === "user").map((m) => m.content).join(" ");
+    const msg = (u.split("NEW MESSAGE:\n")[1] || "").trim();
+    return mk({ choices: [{ message: { role: "assistant", content: JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }) } }] });
+  }
   const seenTools = (body.tools || []).map((t) => t.function.name); // จับเพื่อ assert รายชื่อ tool ที่โมเดลเห็นจริง
 
   if (/GOOD/.test(user)) {

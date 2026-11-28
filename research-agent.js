@@ -19,6 +19,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { safePathInRoot, fetchWithPublicRedirects } = require("./security-guards.js");
+const affect = require("./affect.js");
+const affectLlm = require("./affect-llm.js");
+// เตือนครั้งเดียวต่อโปรเซสว่า affect ใช้โมเดลหลัก (ช้า) — ให้ตั้ง affectModel แยก
+let AFFECT_MAIN_MODEL_WARNED = false;
 const os = require("node:os");
 const crypto = require("node:crypto");
 const readline = require("node:readline");
@@ -304,12 +308,26 @@ const TOOL_CREATE = {
 const getTools = (mode, planExtra = {}) => {
   const trusted = planExtra.trusted !== false;
   const base = mode === "code" ? [...TOOL_SPECS, ...PROJECT_READ_TOOLS, ...CODE_TOOLS] : [...TOOL_SPECS, ...PROJECT_READ_TOOLS];
+  const allSkills = trusted ? loadSkills() : [];
+  // Progressive disclosure: skill ที่ "ตรงกับงาน" โหลดเต็ม · ที่เหลืออยู่ในแคตตาล็อก
+  // ⚠️ parity: คู่กับ skills::relevant_for_task ใน Rust
+  // ไม่มี task = ไม่มีบริบทให้เทียบ → โหลด skill ทั้งหมดเต็ม (พฤติกรรมเดิม)
+  const hasTask = typeof planExtra.task === "string" && planExtra.task.length > 0;
+  const relevant = hasTask ? relevantSkillsForTask(planExtra.task, allSkills) : allSkills;
+  const hidden = hasTask ? allSkills.filter((s) => !relevant.some((r) => r.name === s.name)) : [];
+  // โหมดวางแผน / โหมดสเปก (ยังไม่ได้อนุมัติ) = รอบอ่านอย่างเดียว
+  // → ตัด tool ที่ "ลงมือแก้" ออก ไม่ใช่แค่บอกใน prompt
+  // ⚠️ parity: คู่กับ PLAN_EXCLUDE ใน Rust (tools.rs)
+  const planning = !!planExtra.save && !planExtra.done;
+  const withAdmin = base.filter((t) => trusted || t.function.name !== "run_command");
+  const usable = planning ? withAdmin.filter((t) => !PLAN_EXCLUDE.includes(t.function.name)) : withAdmin;
   return [
-    ...base.filter((t) => trusted || t.function.name !== "run_command"),
-    ...(trusted ? [TOOL_CREATE] : []),
+    ...usable,
+    ...(trusted && !planning ? [TOOL_CREATE] : []),
     ...(planExtra.save ? [PLAN_SPECS[0]] : []),
     ...(planExtra.done ? [PLAN_SPECS[1]] : []),
-    ...(trusted ? loadSkills() : []).map((s) => ({
+    ...(hidden.length ? [SKILL_LOAD_SPEC] : []),
+    ...relevant.map((s) => ({
       type: "function",
       function: {
         name: s.name,
@@ -319,6 +337,67 @@ const getTools = (mode, planExtra = {}) => {
     })),
   ];
 };
+
+// Progressive disclosure — skill ที่ "ตรงกับงาน" ควรเต็มทันที
+// (ชื่อ skill ปรากฏในงาน หรือคำสำคัญในคำอธิบายปรากฏในงาน)
+// ⚠️ parity: คู่กับ skills::relevant_for_task ใน Rust — ต้องตรงกันทุกเคส
+// ⚠️ ตัวแยกคำ = ASCII เลข/ตัวอักษร + อักษรไทยทั้งสระและวรรณยุกต์ (เหมือน is_word_char ใน Rust)
+//    ถ้าใช้แค่ [A-Za-z0-9] → คำไทยหายไปทั้งก้อน · ถ้าใช้ isAlphanumeric() → สระไทยถูกตัดจนเหลือเศษคำมั่ว
+function relevantSkillsForTask(task, skills) {
+  const t = String(task || "").toLowerCase();
+  return skills.filter((s) => {
+    if (t.includes(String(s.name || "").toLowerCase())) return true;
+    return String(s.description || "")
+      .split(/[^A-Za-z0-9\u0E00-\u0E7F]+/)
+      .filter((w) => [...w].length >= 4)
+      .some((w) => t.includes(w.toLowerCase()));
+  });
+}
+
+// แคตตาล็อกแบบสั้น (1 บรรทัดต่อ skill) — โหลดลง system prompt
+// ⚠️ parity: คู่กับ skills::catalog ใน Rust
+function skillCatalog(skills) {
+  if (!skills || !skills.length) return "";
+  let s = "== SKILL CATALOG (progressive disclosure) ==\n";
+  s += "These tools exist but are NOT loaded yet (full schema is hidden to save context). To use one, call skill_load with its name first — it returns the usage and makes the tool callable in this same run.\n";
+  for (const sk of skills) {
+    const desc = String(sk.description || "").slice(0, 120);
+    s += `- ${sk.name} — ${desc}\n`;
+  }
+  return s;
+}
+
+// spec ของ tool skill_load (progressive disclosure — โหลด skill เต็มตอนถูกเรียก)
+// ⚠️ parity: คู่กับ tools::skill_load_spec ใน Rust
+const SKILL_LOAD_SPEC = {
+  type: "function",
+  function: {
+    name: "skill_load",
+    description: "Load the full usage of a skill listed in the SKILL CATALOG. Returns its arguments schema and makes it callable as a tool in this same run. Call this BEFORE using a skill you only know by name.",
+    parameters: {
+      type: "object",
+      properties: { name: { type: "string", description: "Skill name exactly as listed in the catalog" } },
+      required: ["name"],
+    },
+  },
+};
+
+// คำอธิบายย่อของ skill (ตอน skill_load) + ตัวอย่าง args
+// ⚠️ parity: คู่กับ skills::usage_text ใน Rust
+function skillUsageText(entry) {
+  let s = `SKILL: ${entry.name}\n`;
+  s += `DESCRIPTION: ${entry.description}\n`;
+  const props = entry.params && entry.params.properties;
+  if (props && typeof props === "object") {
+    s += "ARGUMENTS (JSON schema properties):\n";
+    s += JSON.stringify(props);
+    s += "\n";
+  } else {
+    s += "ARGUMENTS: none — call it with an empty object {}\n";
+  }
+  s += `TOOL FILE: tools/${entry.name}.js (takes JSON args from argv[2], prints one JSON object)`;
+  return s;
+}
 
 // กฎเสริมของ Code Mode — ต่อท้าย SYSTEM_PROMPT เมื่อ ctx.mode === "code" (verification gate)
 const CODE_RULES = `
@@ -347,6 +426,9 @@ Three loops to keep alive:
 Stay frugal with tokens — the compounding loop is only net-positive because each run spends less than the one before.`;
 // Sub-agent ได้เฉพาะ tool ข้อมูลอ่านอย่างเดียว — ห้ามแตะไฟล์/memory/สร้างงานซ้อน
 const SUBAGENT_EXCLUDE = new Set(["research_subagent", "memory_save", "memory_recall", "file_write", "js_eval"]);
+// โหมดวางแผน/สเปก (ยังไม่อนุมัติ) = รอบอ่านอย่างเดียว — ห้ามแก้ไฟล์/รันคำสั่ง/สร้าง tool
+// ⚠️ parity: คู่กับ PLAN_EXCLUDE ใน Rust (tools.rs)
+const PLAN_EXCLUDE = ["file_write", "file_edit", "run_command", "tool_create"];
 const SUBAGENT_TOOLS = [...TOOL_SPECS, ...PROJECT_READ_TOOLS].filter((t) => !SUBAGENT_EXCLUDE.has(t.function.name));
 const MAX_SUBAGENT_DEPTH = 1;
 
@@ -367,53 +449,12 @@ const SESSION_FOCUS_RULES = `
 == SESSION FOCUS AND CONVERSATION CONTINUITY ==
 - Keep the session's original project goal as the main objective. Later messages may clarify, correct, ask a side question, or report status; do not replace the main objective just because a message is newer.
 - Carry forward earlier requirements, decisions, constraints, and unfinished work. Treat a later message as a new main task only when the user clearly changes or ends the project.
-- Separate emotional tone from project content. Insults or profanity are not requirements, scope, or project feedback; ignore them and act only on any clear, actionable request in the same message. Never let abusive wording redirect the project.`;
+- Separate emotional tone from project content. Insults or profanity are not requirements, scope, or project feedback; ignore them and act only on any clear, actionable request in the same message. Never let abusive wording redirect the project. If a request is present, act on it; if not, ask one specific question.`;
 
-// Strip strong insults from natural language before sending it as project context.
-// Preserve inline/fenced code so code, paths, and identifiers remain exact.
-const PROJECT_ABUSE_RE = /(?:ไอ้\s*)?(?:เหี้ย|สัส|ควาย|ควย|โง่|ปัญญาอ่อน|ห่วย|ไร้ประโยชน์)|\b(?:idiot|stupid|moron|useless|dumb|fuck(?:ing)?|shit|asshole|bitch)\b/giu;
-const PROJECT_ABUSE_CHECK_RE = new RegExp(PROJECT_ABUSE_RE.source, "iu");
-const PROJECT_ACTION_RE = /(?:แก้|ทำ|ช่วย|เพิ่ม|เปลี่ยน|ปรับ|สร้าง|ลบ|ย้าย|แยก|โฟกัส|สนใจ|ตรวจ|ทดสอบ|รัน|เปิด|ปิด|ต่อ|พัฒนา|ต้อง|ควร|อยาก|ปัญหา|บั๊ก|พัง|ผิด|ไม่ผ่าน|error|fail|bug|issue|fix|add|change|update|build|create|remove|move|check|test|run|need|should|please|want|broken)/iu;
-function cleanProjectContext(value) {
-  const parts = String(value ?? "").split(/(```[\s\S]*?```|`[^`]*`)/g);
-  let hasAbuse = false;
-  const cleaned = parts.map((part, i) => {
-    if (i % 2) return part;
-    if (PROJECT_ABUSE_CHECK_RE.test(part)) hasAbuse = true;
-    return part.replace(PROJECT_ABUSE_RE, " ");
-  }).join("").replace(/[ \t]{2,}/g, " ").replace(/\s+([,.!?;:])/g, "$1").trim();
-  // Drop abuse-only remarks; keep a message that still contains an actionable request or issue.
-  return hasAbuse && !PROJECT_ACTION_RE.test(cleaned) ? "" : cleaned;
-}
-
-function prepareSessionHistory(history) {
-  const valid = (Array.isArray(history) ? history : [])
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-    .map((m) => ({ role: m.role, content: cleanProjectContext(m.content).slice(0, CONFIG.maxHistoryChars) }))
-    .filter((m) => m.content.length > 0);
-  if (!valid.length) return [];
-
-  // Keep the first meaningful user request as the session anchor even in long chats.
-  const anchor = valid.find((m) => m.role === "user");
-  const recent = valid.slice(-CONFIG.maxHistoryMsgs);
-  const ordered = anchor && !recent.includes(anchor) ? [anchor, ...recent].slice(0, CONFIG.maxHistoryMsgs) : recent;
-  const selected = [];
-  let budget = CONFIG.maxHistoryTotalChars;
-  if (anchor) {
-    selected.push(anchor);
-    budget -= anchor.content.length;
-  }
-  const tail = [];
-  for (let i = ordered.length - 1; i >= 0 && budget > 0; i--) {
-    const msg = ordered[i];
-    if (msg === anchor) continue;
-    const content = msg.content.slice(0, Math.min(CONFIG.maxHistoryChars, budget));
-    if (!content) continue;
-    tail.unshift({ role: msg.role, content });
-    budget -= content.length;
-  }
-  return anchor ? [anchor, ...tail] : tail;
-}
+// ---- AFFECT (อารมณ์ + บริบทจริงของแชท) ----
+// ⚠️ parity: คู่กับ desktop/src-tauri/src/agent/affect.rs — ค่า/คำ/ลำดับเหมือนกันทุกจุด
+// โมดูลเดียวกันอยู่ใน affect.js (require มาด้านบน) — ไม่ต้องเขียนซ้ำ
+const { cleanProjectContext, prepareSessionHistory, analyze, focusBlock, toneBlock, REFRAMED_TASK } = affect;
 
 // ---------------------------------------------------------------
 // เล็กๆ น้อยๆ: log มีสี + ตัดข้อความยาว + ประมาณ token
@@ -1212,6 +1253,17 @@ const PLAN_RULES = `
 - งานนี้อยู่ในโหมดวางแผน: research/อ่านไฟล์ได้เท่านั้น ห้าม run_command/file_edit/file_write
 - เมื่อเข้าใจงานพอแล้ว ให้เรียก tool save_plan ครั้งเดียวด้วย {title, steps:[...]} (3-8 steps รูปธรรม ตรวจสอบได้)
 - ห้ามทำงานตามแผนเอง — จบคำตอบด้วยข้อความสั้นว่าแผนพร้อมอนุมัติแล้ว (ผู้ใช้จะกดปุ่มอนุมัติในหน้าเว็บ)`;
+// SPEC MODE (Kiro) — งานเขียนโปรแกรมใหญ่: requirements → design → tasks ก่อนลงมือ
+// ⚠️ parity: คู่กับ SPEC_RULES ใน desktop/src-tauri/src/agent/prompt.rs (คำต่อคำ)
+const SPEC_RULES = `
+== SPEC-DRIVEN WORK (large implementation task) ==
+- This is a large change: work spec-first, in three phases, and show each phase in your answer.
+  1. REQUIREMENTS — what must be true when you are done, as 2-5 short checkable statements. No code.
+  2. DESIGN — which files change and how the pieces fit together, in 2-5 short lines. Name real files you read.
+  3. TASKS — 3-8 ordered steps, each concrete and independently verifiable.
+- You MUST call save_plan ONCE with title and the TASKS as steps, then end with a short 'spec is ready for approval' message. Do NOT edit any file before the user approves.
+- Writing the spec only in your reply is NOT enough — the user approves it from the plan card, so it MUST be in save_plan.
+- After approval: implement the tasks in order, one change at a time, and call plan_done for each step as it completes.`;
 function loadPlan() {
   try {
     const p = JSON.parse(fs.readFileSync(PLAN_FILE, "utf8"));
@@ -1245,7 +1297,7 @@ const PLAN_SPECS = [
     type: "function",
     function: {
       name: "save_plan",
-      description: "PLAN MODE: record the execution plan after finishing your research. Call exactly once, then end with a short 'plan is ready for approval' message. Do NOT execute anything.",
+      description: "PLAN / SPEC MODE: save the plan (or the spec) so the user can approve it. Call exactly once with title + steps (3-8), then end with a short 'ready for approval' message. Writing the plan only in your reply does NOT create the approval card — it MUST go through this tool. Do NOT execute anything.",
       parameters: {
         type: "object",
         properties: {
@@ -1669,6 +1721,29 @@ async function runTool(name, args, ctx) {
     return `Plan "${p.title}" saved with ${p.steps.length} steps. End now with ONE short message saying the plan is ready and waiting for the user to approve it in the web UI.`;
   }
   if (name === "plan_done") return planMarkDone(args, ctx);
+  // Progressive disclosure: โหลด skill เต็มตอนถูกเรียก → ใช้ได้ทันทีใน run เดียวกัน
+  if (name === "skill_load") {
+    const skillName = String(args.name || "").trim();
+    if (!skillName) throw new Error("name required");
+    const entry = loadSkills().find((s) => s.name === skillName);
+    if (!entry) {
+      const all = loadSkills().map((s) => s.name).join(", ") || "(none)";
+      throw new Error(`Unknown skill: ${skillName}. Available: ${all}`);
+    }
+    const spec = {
+      type: "function",
+      function: {
+        name: entry.name,
+        description: `[custom tool] ${entry.description}`,
+        parameters: entry.params || { type: "object", properties: {} },
+      },
+    };
+    try {
+      ctx.toolsRef.push(spec);
+      ctx.log(C.dim, `  🧱 live-spec: ${entry.name} added to this run's tool list`);
+    } catch { /* ค่าปลอดภัยเสมอ */ }
+    return skillUsageText(entry);
+  }
   // Circuit 2: สร้าง tool ใหม่ → ถ้าผ่านการทดสอบ = inject spec เข้า tool list ของ run นี้ทันที
   if (name === "tool_create") {
     const r = await toolToolCreate(args);
@@ -1709,10 +1784,68 @@ async function agentLoopCore(userTask, {
   depth = 0, tools, maxSteps = CONFIG.maxSteps,
   noBanner = false, temp = null, history = [], onDelta = null,
   onLog = null, signal = null, mode = "research",
-  planMode = false, approvedPlan = null, onPlan = null,
-  root = null, onRun = null, trusted = true,
+  planMode = false, specMode = false, approvedPlan = null, onPlan = null,
+  root = null, onRun = null, trusted = true, affectModel = null,
 } = {}) {
-  const tools2 = tools ?? getTools(mode); // โหมด code = เพิ่ม run_command/file_edit/file_grep
+  // ---- AFFECT: แยกอารมณ์ผู้ใช้ออกจากเนื้อหางาน + เตรียมบริบทแชท ----
+  // (orchestrator เท่านั้น — sub-agent ไม่ต้องรู้บริบทของแชท)
+  // ⚠️ parity: คู่กับ agent::affect ใน Rust — ลำดับตรงกันทุกจุด
+  const userState = depth === 0 ? analyze(userTask) : null;
+  const sessionHistory = prepareSessionHistory(history);
+
+  // ---- AFFECT ชั้น LLM (รอบ #11): ให้โมเดลตัดสินใจเรื่องอารมณ์ + มีคำขอจริงไหม ----
+  // regex ยัง sanitize คำหยาบเสมอ · ถ้า LLM พัง/ช้า/ตอบผิดรูป → ใช้ผลแบบ regex (ไม่ล้มแอป)
+  const logLine = (line) => { if (typeof onLog === "function") { try { onLog(line); } catch { /* log พังไม่ทำให้ run พัง */ } } };
+  if (depth === 0 && userState) {
+    const useAffectModel = (affectModel && String(affectModel).trim()) || CONFIG.model;
+    if (!affectModel || !String(affectModel).trim()) {
+      if (AFFECT_MAIN_MODEL_WARNED === false) {
+        AFFECT_MAIN_MODEL_WARNED = true;
+        logLine('💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง "โมเดลตัดอารมณ์" แยกเพื่อความเร็ว');
+      }
+    }
+    const recent = sessionHistory.slice(-affectLlm.RECENT_CTX_MSGS).map((m) => [m.role, m.content]);
+    const r = await affectLlm.analyze({
+      userText: userTask,
+      recent,
+      model: useAffectModel,
+      baseUrl: CONFIG.baseUrl,
+      apiKey: CONFIG.apiKey,
+      signal,
+    });
+    if (r.ok) {
+      affectLlm.merge(userState, r.parsed);
+      logLine(`🧠 affect จาก LLM: tone=${userState.tone} · มีคำขอ=${userState.actionable ? "yes" : "no"}`);
+    } else {
+      logLine(`⚠️ affect LLM ไม่สำเร็จ (${r.error}) → ใช้ regex`);
+    }
+  }
+
+  const sessionFocus = depth === 0 ? focusBlock(sessionHistory) : null;
+  const toneBlockText = depth === 0 ? toneBlock(userState) : null;
+  // งานที่ส่งให้โมเดล: ตัดคำหยาบแล้ว · ถ้าไม่มีคำขอจริง → reframe ให้โมเดลตอบรับอารมณ์ + ถามกลับ
+  const taskText =
+    !userState || userState.actionable
+      ? userState ? userState.task : userTask
+      : userState.profanity || userState.tone !== affect.TONE.Neutral
+        ? REFRAMED_TASK
+        : userState ? userState.task : userTask;
+
+  // ---- PROGRESSIVE DISCLOSURE: skill ที่ตรงกับงานโหลดเต็ม · ที่เหลืออยู่ในแคตตาล็อก ----
+  // ⚠️ parity: คู่กับ agent_loop ใน Rust
+  const allSkills = depth === 0 && trusted ? loadSkills() : [];
+  // ⚠️ ใช้ "task" (คำขอที่ LLM สกัดมา / หรือ cleaned ตอน fallback) ไม่ใช่ taskText
+  // — ตอน reframe, taskText คือข้อความอังกฤษ (REFRAMED_TASK) → คำในนั้นเช่น "session/request" อาจไป match skill ผิดตัว
+  const relevantSkills = depth === 0 ? relevantSkillsForTask(userState ? userState.task : taskText, allSkills) : [];
+  const hiddenSkills = depth === 0 ? allSkills.filter((s) => !relevantSkills.some((r) => r.name === s.name)) : [];
+  const skillCatalogText = hiddenSkills.length ? skillCatalog(hiddenSkills) : "";
+
+  const tools2 = tools ?? getTools(mode, {
+    trusted,
+    save: planMode || specMode,
+    done: !!approvedPlan,
+    task: userState ? userState.task : taskText,
+  }); // โหมด code = เพิ่ม run_command/file_edit/file_grep
   const tag = depth > 0 ? `${C.dim}[sub d${depth}]${C.reset} ` : "";
   const ctx = {
     depth, temp, tag, signal, onLog, mode, trusted,
@@ -1743,6 +1876,18 @@ async function agentLoopCore(userTask, {
     system += "\n\n# Active project workspace\nA project directory is selected for this session and is available through file_list, file_read, and file_grep. Start with file_list to discover its structure; use relative paths for all project tools. Delegated sub-agents have the same project directory. Do not claim it is inaccessible unless a tool returns an access error.";
   }
   if (depth === 0) system += SESSION_FOCUS_RULES;
+  if (sessionFocus) {
+    system += "\n\n" + sessionFocus;
+    ctx.log(C.dim, "🧭 session focus injected (เป้าหมายเดิมของแชท)");
+  }
+  if (toneBlockText) {
+    system += "\n\n" + toneBlockText;
+    ctx.log(C.dim, "💬 ตรวจอารมณ์ผู้ใช้แล้ว — แยกอารมณ์ออกจากเนื้อหางาน");
+  }
+  if (skillCatalogText) {
+    system += "\n\n" + skillCatalogText;
+    ctx.log(C.dim, "🧱 skill catalog injected (progressive disclosure)");
+  }
   if (mode === "code" && depth === 0) system += trusted ? CODE_RULES : MEMBER_CODE_RULES;
   if (depth === 0) system += trusted ? TOOL_RULES : "\n== CUSTOM TOOL ACCESS ==\nCustom tools can only be created or run by admins.\n";
   if (depth === 0) system += trusted ? SPARK_RULES : SPARK_RULES.replace("build it once with tool_create instead of improvising every time.", "custom tools are admin-only; ask an admin to create a recurring tool.");
@@ -1769,6 +1914,10 @@ async function agentLoopCore(userTask, {
       system += PLAN_RULES;
       ctx.log(C.dim, `📋 plan mode เปิด — วางแผนก่อน ห้ามลงมือแก้ไข`);
     }
+    if (specMode) {
+      system += SPEC_RULES;
+      ctx.log(C.dim, `📐 spec mode เปิด — requirements → design → tasks ก่อนลงมือ`);
+    }
     if (approvedPlan) {
       const steps = (approvedPlan.steps || [])
         .map((s, i) => `- [${s.done ? "x" : " "}] ${i + 1}. ${s.text}`)
@@ -1779,11 +1928,10 @@ async function agentLoopCore(userTask, {
   }
 
   // messages = context ทั้งหมดที่โมเดลมองเห็น (system -> history -> user -> tool results -> ...)
-  const sessionHistory = prepareSessionHistory(history);
   const messages = [
     { role: "system", content: system },
     ...sessionHistory,
-    { role: "user", content: userTask },
+    { role: "user", content: taskText },
   ];
 
   if (!noBanner) {
@@ -1832,6 +1980,25 @@ async function agentLoopCore(userTask, {
       const results = await runToolCalls(msg.tool_calls, ctx);
       for (const r of results)
         messages.push({ role: "tool", tool_call_id: r.id, content: truncate(r.result, 8000) });
+
+      // โหมดแผน/สเปก: บันทึกแผนเสร็จ → จบรอบที่นี้ รอผู้ใช้อนุมัติ
+      // (ไม่ให้โมเดลกิน step ต่อจนชน maxSteps แล้วตอบว่า "Stopped: reached max steps")
+      // ⚠️ parity: คู่กับ logic เดียวกันใน agent/mod.rs
+      if (planMode || specMode) {
+        const saved = msg.tool_calls.some(
+          (tc) =>
+            tc.function?.name === "save_plan" &&
+            results.some((r) => r.id === tc.id && /saved/.test(r.result || "")),
+        );
+        if (saved) {
+          ctx.log(C.green, `  ${tag}แผนบันทึกแล้ว — จบรอบรอผู้ใช้อนุมัติ`);
+          ctx.outcome = ctx.errors.length ? "answered-with-errors" : "ok";
+          ctx.log(C.dim, `${tag}⛁ session total ~${ctx.tok} tok`);
+          return specMode
+            ? "สเปกพร้อมอนุมัติแล้ว — กดปุ่มอนุมัติในแชตเพื่อให้ผมลงมือทำตามงาน"
+            : "แผนพร้อมอนุมัติแล้ว — กดปุ่มอนุมัติในแชตเพื่อให้ผมลงมือทำตามแผน";
+        }
+      }
       continue; // กลับไปถามโมเดลขั้นตอนถัดไป
     }
 
@@ -1862,18 +2029,121 @@ function finalizeLearning(ctx, userTask, depth) {
   try { LAST_LEARN = Promise.all([learnFromRun(ctx, userTask), learnEvalFromRun(ctx, userTask, depth)]); } catch { /* ห้ามพังเพราะสะท้อน */ }
 }
 
+// ===============================================================
+// บีบอัดงาน (task) ก่อนส่งให้โมเดล — เหมือน compress.rs ฝั่ง Rust (ค่าเท่ากัน)
+// ตัดสิ่งที่ไม่จำเป็นออกก่อน (ช่องว่างท้าย/บรรทัดว่างซ้ำ/บรรทัดซ้ำ/บรรทัดยาวผิดปกติ)
+// แล้วค่อยตัดกลาง+ท้ายเฉพาะเมื่อยาวเกินจริง พร้อม marker กลาง (โมเดลไม่เข้าใจผิด)
+// ===============================================================
+const MAX_TASK_CHARS = 40000;
+const LINE_MAX_CHARS = 700;
+const DEDUPE_MIN_CHARS = 24;
+
+function headTailTask(text, max) {
+  const chars = [...text];
+  const total = chars.length;
+  const headBudget = Math.floor(max * 0.65);
+  const tailBudget = max - headBudget;
+  let headEnd = Math.min(headBudget, total);
+  let cut = headEnd;
+  while (cut > 0 && chars[cut - 1] !== "\n") cut--;
+  if (cut > 0) headEnd = cut;
+  const head = chars.slice(0, headEnd).join("");
+  let tailStart = Math.max(0, total - tailBudget);
+  let probe = tailStart;
+  while (probe < total && chars[probe] !== "\n") probe++;
+  tailStart = probe < total ? probe + 1 : Math.max(0, total - tailBudget);
+  const tail = chars.slice(tailStart).join("");
+  const removedChars = Math.max(0, total - head.length - tail.length);
+  const removedLines = chars.slice(headEnd, tailStart).filter((c) => c === "\n").length;
+  return `${head}\n… [ตัดกลางออก ${removedLines} บรรทัด / ${removedChars} ตัวอักษร — ถ้าต้องการส่วนที่ถูกตัดให้ถามเพิ่ม] …\n${tail}`;
+}
+
+function compressTask(task) {
+  const originalChars = [...String(task ?? "")].length;
+  let removedLines = 0;
+  let truncated = false;
+
+  const normalized = String(task ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = [];
+  let blankRun = false;
+  for (const raw of normalized.split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    if (line.trim() === "") {
+      if (blankRun) { removedLines++; continue; }
+      blankRun = true;
+      lines.push("");
+      continue;
+    }
+    blankRun = false;
+    lines.push(line);
+  }
+  while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+
+  // นับความถี่ของแต่ละบรรทัด (บรรทัดสั้นซ้ำ >= 3 ครั้งถือเป็นสัญญาณรบกวน)
+  const occ = new Map();
+  for (const l of lines) {
+    const k = l.trim();
+    if (!k) continue;
+    occ.set(k, (occ.get(k) || 0) + 1);
+  }
+  const seen = new Set();
+  const kept = [];
+  for (const line of lines) {
+    const key = line.trim();
+    if (!key) { kept.push(line); continue; }
+    const count = occ.get(key) || 1;
+    const isDup = seen.has(key);
+    seen.add(key);
+    if (isDup && (key.length >= DEDUPE_MIN_CHARS || count >= 3)) { removedLines++; continue; }
+    kept.push(line);
+  }
+
+  const out = [];
+  for (const line of kept) {
+    const chars = [...line];
+    const n = chars.length;
+    if (n > LINE_MAX_CHARS) {
+      truncated = true;
+      const head = chars.slice(0, Math.floor(LINE_MAX_CHARS * 0.6)).join("");
+      const tail = chars.slice(n - Math.floor(LINE_MAX_CHARS * 0.3)).join("");
+      out.push(`${head} …[ตัดกลางบรรทัด ${n} ตัวอักษร]… ${tail}`);
+    } else {
+      out.push(line);
+    }
+  }
+  let text = out.join("\n");
+
+  if ([...text].length > MAX_TASK_CHARS) {
+    truncated = true;
+    text = headTailTask(text, MAX_TASK_CHARS);
+  }
+  const newChars = [...text].length;
+  const savedPct = originalChars ? Math.min(100, Math.floor(((originalChars - newChars) * 100) / originalChars)) : 0;
+  let note = "";
+  if (newChars < originalChars) {
+    note = `📦 บีบอัดงาน ${originalChars} → ${newChars} ตัวอักษร (ลด ${savedPct}%)`;
+    if (removedLines > 0) note += ` · ตัดบรรทัดเปล่า/ซ้ำ ${removedLines} บรรทัด`;
+    if (truncated) note += " · ตัดกลางบางส่วน (มี marker บอกในข้อความ)";
+  }
+  return { text, note, originalChars, newChars, removedLines, truncated };
+}
+
 // agentLoop = agentLoopCore + Circuit 1 learn-hook ที่ห้ามพลาด (จับทั้ง return ปกติและ throw เช่น กด Stop)
 async function agentLoop(userTask, opts = {}) {
   const depth = opts.depth ?? 0;
-  const focusedTask = cleanProjectContext(userTask);
-  if (!focusedTask) {
-    return "ถ้าต้องการให้ช่วยงานในโปรเจกต์ โปรดบอกสิ่งที่อยากให้ทำหรือแก้ต่อได้เลยครับ";
+  // ⚠️ parity กับ Rust: คู่กับ commands.rs → agent_loop
+  //   - บีบอัดงานก่อน (ครั้งเดียว)
+  //   - ตัดคำหยาบ/ตรวจอารมณ์/เตรียมบริบทแชท → ทำใน agentLoopCore (ครั้งเดียว)
+  //   เดิม: cleanProjectContext ก่อน + prepareSessionHistory ซ้ำ 2 รอบ → anchor หาย
+  // บีบอัดงาน (ไม่มีลิมิตความยาว — งานยาวได้ แต่ประหยัด token ด้วยการตัดสิ่งที่ไม่จำเป็น)
+  const compressed = compressTask(userTask);
+  if (compressed.note && typeof opts.onLog === "function") {
+    try { opts.onLog(compressed.note); } catch { /* ห้ามพังเพราะ log */ }
   }
-  const focusedOpts = { ...opts, history: prepareSessionHistory(opts.history) };
   try {
-    return await agentLoopCore(focusedTask, focusedOpts);
+    return await agentLoopCore(compressed.text, opts);
   } finally {
-    try { finalizeLearning(depth === 0 ? LAST_CTX : null, focusedTask, depth); } catch { /* ไม่มีข้อผิดพลาดจากการเรียนรู้ */ }
+    try { finalizeLearning(depth === 0 ? LAST_CTX : null, compressed.text, depth); } catch { /* ไม่มีข้อผิดพลาดจากการเรียนรู้ */ }
   }
 }
 
@@ -1914,6 +2184,11 @@ async function runToolCalls(toolCalls, ctx) {
     try {
       checkpointBefore(tc.function.name, args, ctx); // Tier 1: snapshot ก่อนแตะไฟล์ (ห้ามทำ run พัง — จับ error ข้างในแล้ว)
       result = await runTool(tc.function.name, args, ctx);
+      // ---- STREAMING TOOL-OUTPUT: ส่งผล tool ออกไปทีละตัวทันที ----
+      // ผู้ใช้เห็นผลลัพธ์ของแต่ละ tool ขณะที่ยังรันอยู่ ไม่ต้องรอจนจบ
+      if (String(result).trim()) {
+        ctx.log(C.dim, `  ${ctx.tag}← ${tc.function.name}: ${affect.previewToolResult(result, 240)}`);
+      }
     } catch (err) {
       // Error Handling: ไม่ crash — ห่อ error กลับเข้า context
       // ให้โมเดล "เห็นข้อผิดพลาดแล้ววางแผนแก้เอง" + Circuit 1 เก็บไปเรียนเป็นกฎ
@@ -1956,4 +2231,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CONFIG, agentLoop, prepareSessionHistory, getApiKey, log, C, truncate, loadPlaybookForTask, addRule, loadPlaybook, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, evalSummary, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN };
+module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, loadPlaybookForTask, addRule, loadPlaybook, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, evalSummary, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC };

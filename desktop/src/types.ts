@@ -114,14 +114,23 @@ export interface AgentEvent<T = unknown> {
 // ---------------------------------------------------------------------
 // โมเดลข้อความในแชท (ฝั่ง UI)
 // ---------------------------------------------------------------------
+
+/** จำนวนการเรียกแต่ละ tool — นับจากบรรทัด log (ตรงกับ TOOL_ICONS ในเวอร์ชัน JS) */
+export type ToolCounts = Record<string, number>;
+
 export interface ActivityCounts {
   steps: number;
-  tools: number;
-  web: number;
-  agents: number;
   tokens: number;
   errors: number;
   queued: number;
+  /** จำนวนต่อ tool (web_search, calculator, …) + custom สำหรับ tool ที่ agent สร้างเอง */
+  perTool: ToolCounts;
+  /** input context สูงสุดของรันล่าสุด (อ่านจาก log "⛁ ~N tok in") */
+  contextUsed: number;
+  /** ความจุ context ของโมเดลที่เลือก */
+  modelContext: number;
+  /** id ของโมเดลที่ใช้รันนี้ */
+  model: string;
 }
 
 export type ChatEntry =
@@ -137,7 +146,30 @@ export interface ChatSession {
   ts: number;
   entries: ChatEntry[];
   workspaceId: string | null;
+  /** ซ่อนแชทไว้ (ยังไม่ลบ — เอากลับมาได้จากกลุ่ม "ซ่อนไว้") */
+  hidden?: boolean;
 }
+
+/** แท็บไฟล์ที่เปิดใน editor ของ Project view */
+export interface EditorTab {
+  path: string;
+  content: string;
+  original: string;
+}
+
+/** ชนิดข้อมูลใน file tree (โฟลเดอร์หรือไฟล์) */
+export interface TreeNode extends TreeEntry {
+  path: string;
+  children?: TreeNode[];
+  loaded: boolean;
+  open: boolean;
+}
+
+/** มุมที่กำลังดูอยู่: แชท หรือ โปรเจกต์ */
+export type ViewMode = "chat" | "project";
+
+/** กล่องโต้ตอบที่เปิดได้ */
+export type DialogKind = "workspace" | "picker" | "account" | null;
 
 export interface Settings {
   temp: number | null;
@@ -145,6 +177,12 @@ export interface Settings {
   mode: "research" | "code";
   model: string;
   workspaceId: string | null;
+  /** โหมดวางแผน — agent เสนอแผนก่อน รอผู้ใช้อนุมัติ */
+  planMode: boolean;
+  /** โหมดสเปก (Kiro) — requirements → design → tasks ก่อนลงมือ (งานใหญ่) */
+  specMode: boolean;
+  /** โมเดลที่ใช้ "อ่านอารมณ์" แยกจากโมเดลหลัก (รอบ #11) — ว่าง = ใช้โมเดลหลัก */
+  affectModel: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -153,4 +191,13 @@ export const DEFAULT_SETTINGS: Settings = {
   mode: "research",
   model: "",
   workspaceId: null,
+  planMode: false,
+  specMode: false,
+  affectModel: "",
 };
+
+/**
+ * id ของ "โฟลเดอร์เริ่มต้น" — ที่อยู่ของแชทที่ไม่ผูกกับโปรเจกต์ (แชททั่วไป)
+ * ต้องตรงกับ `WS_DEFAULT_ID` ใน Rust (desktop/src-tauri/src/state.rs)
+ */
+export const DEFAULT_WS_ID = "ws-default";

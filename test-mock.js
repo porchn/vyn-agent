@@ -131,6 +131,12 @@ global.fetch = async (url, opts = {}) => {
     // (b) à¹€à¸¥à¸·à¸­à¸ script à¸ˆà¸²à¸ "user à¸„à¸™à¸¥à¹ˆà¸²à¸ªà¸¸à¸”" (brief à¸‚à¸­à¸‡ sub-agent à¸«à¸£à¸·à¸­ task à¸‚à¸­à¸‡à¸«à¸¥à¸±à¸)
     const lastUser = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
     const assistantCount = body.messages.filter((m) => m.role === "assistant").length;
+    // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป ไม่กิน script ของ loop หลัก
+    const sysTxt = body.messages.find((m) => m.role === "system")?.content || "";
+    if (/affect reader/.test(sysTxt)) {
+      const msg = (lastUser.split("NEW MESSAGE:\n")[1] || "").trim();
+      return llmResponse(JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }));
+    }
     let script = null;
     if (/sandbox probe/i.test(lastUser)) script = SANDBOX_SCRIPT;
     else if (/Summarize WebGPU support on Chrome and Firefox/.test(lastUser)) script = MAIN_SCRIPT;

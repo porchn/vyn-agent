@@ -2,11 +2,13 @@
  * test-workspace.js — ทดสอบ v16 พื้นที่ทำงาน (per-run root) ฝั่ง agent
  * ข้อ 1: agentLoop({root: tmpProject}) → file_edit โดนงานใน tmpProject จริง (ไม่แตะ repo)
  * ข้อ 2: checkpoint ก่อนแก้เก็บ rec.root = tmpProject → diff เห็นการแก้ → restore กลับได้
- * ข้อ 3: run_command cwd = tmpProject (cd โชว์ path ใน onRun)
+ * ข้อ 3: run_command รันใน Docker sandbox (cwd = /workspace) ไม่ใช่ path ของ host
  * ข้อ 4: ctx.onRun ถูกเรียกจริง (แผง 🧪 ใน UI ได้ข้อมูล)
  * offline ทั้งหมด (mock fetch + tmp dirs) — ไม่เสีย cost ไม่แก้ repo จริง
+ * ข้อ 3/4 ต้องมี Docker daemon (ถ้าไม่มีจะข้ามไม่ fail)
  */
 const os = require("node:os"), path = require("node:path"), fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ws-test-"));
 const PROJ = path.join(TMP, "proj");
 fs.mkdirSync(PROJ);
@@ -20,6 +22,16 @@ process.env.AGENT_SKILLS_FILE = path.join(TMP, "skills.json");
 process.env.AGENT_CHECKPOINT_DIR = path.join(TMP, "ckpts");
 process.env.AGENT_CHECKPOINT_FILE = path.join(TMP, "ckpts.json");
 process.env.AGENT_NO_AUTH = "1";
+// run_command รันใน Docker sandbox — ต้องระบุ image เพราะโปรเจกต์ตัวอย่างไม่มีไฟล์ marker
+process.env.AGENT_SANDBOX_IMAGE = process.env.AGENT_SANDBOX_IMAGE || "alpine:3";
+
+// มี Docker daemon ไหม — ถ้าไม่มีข้อ 3/4 จะข้าม (ไม่ fail)
+const hasDocker = (() => {
+  try {
+    execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], { stdio: "ignore", timeout: 8000 });
+    return true;
+  } catch { return false; }
+})();
 
 const { agentLoop, loadCkpts, diffCheckpoint, restoreCheckpoint, whenLearned } = require("./research-agent.js");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,9 +48,16 @@ global.fetch = async (url, opts = {}) => {
   if (u.includes("openrouter")) {
     const body = JSON.parse(opts.body);
     if (body.model.endsWith(":online")) return llmResponse("1. result — https://example.com/a");
+    // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป
+    const sys = body.messages.find((m) => m.role === "system")?.content || "";
+    if (/affect reader/.test(sys)) {
+      const u = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
+      const msg = (u.split("NEW MESSAGE:\n")[1] || "").trim();
+      return llmResponse(JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }));
+    }
     const count = body.messages.filter((m) => m.role === "assistant").length;
     if (count === 0) return llmResponse(null, [toolCall("t1", "file_edit", { path: "note.txt", oldString: "line2", newString: "line2 EDITED" })]);
-    if (count === 1) return llmResponse(null, [toolCall("t2", "run_command", { command: "cd" })]);
+    if (count === 1) return llmResponse(null, [toolCall("t2", "run_command", { command: "pwd" })]);
     return llmResponse("done workspace test");
   }
   return realFetch(url, opts);
@@ -71,10 +90,19 @@ global.fetch = async (url, opts = {}) => {
     check("2b restore คืนไฟล์กลับ", restoreCheckpoint(ck.id) && !fs.readFileSync(path.join(PROJ, "note.txt"), "utf8").includes("EDITED"));
   }
 
-  // ข้อ 3+4: run_command cwd ถูก + onRun มีข้อมูลครบ
-  check("3 run_command cwd = tmpProject", runs.some((r) => r.code === 0 && path.resolve(r.text.trim().replace(/\r/g, "")).toLowerCase() === path.resolve(PROJ).toLowerCase()),
-    runs.length ? JSON.stringify(runs.map((r) => ({ code: r.code, text: r.text.slice(0, 60) }))) : "no onRun calls");
-  check("4 onRun มี cmd+ms+text ครบ", runs.every((r) => typeof r.cmd === "string" && typeof r.ms === "number" && typeof r.text === "string") && runs.length >= 1);
+  // ข้อ 3+4: run_command รันใน Docker sandbox (cwd = /workspace) + onRun มีข้อมูลครบ
+  // หลัง commit 257696d: run_command ไม่รันบน host แต่รันใน container ที่ mount โปรเจกต์ไว้ที่ /workspace
+  if (!hasDocker) {
+    console.log("  SKIP  3 run_command ใน sandbox (ไม่มี Docker daemon ในเครื่องนี้)");
+    console.log("  SKIP  4 onRun มี cmd+ms+text ครบ (ข้ามเพราะไม่มี Docker)");
+  } else {
+    const hostPathLeak = PROJ.toLowerCase();
+    const ran = runs.find((r) => r.code === 0);
+    check("3 run_command รันใน sandbox (cwd = /workspace ไม่ใช่ path ของ host)",
+      !!ran && /\/workspace/.test(ran.text) && !ran.text.toLowerCase().includes(hostPathLeak),
+      runs.length ? JSON.stringify(runs.map((r) => ({ code: r.code, text: r.text.slice(0, 60) }))) : "no onRun calls");
+    check("4 onRun มี cmd+ms+text ครบ", runs.every((r) => typeof r.cmd === "string" && typeof r.ms === "number" && typeof r.text === "string") && runs.length >= 1);
+  }
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\nผ่าน ${results.length - failed.length}/${results.length}`);

@@ -3,13 +3,17 @@
 //! วงจร: ส่ง (task + ประวัติ + tools) → โมเดลตอบ → รัน tool → ยัดผลกลับ → ตัดของเก่า → วน
 //! orchestrator (depth 0) และ sub-agent (depth 1) ใช้ฟังก์ชันเดียวกัน
 
+pub mod affect;
+pub mod affect_llm;
 pub mod calc;
 pub mod checkpoint;
+pub mod compress;
 pub mod evals;
 pub mod exec;
 pub mod llm;
 pub mod playbook;
 pub mod prompt;
+pub mod sandbox;
 pub mod skills;
 pub mod tools;
 
@@ -63,10 +67,20 @@ pub struct RunOptions {
     pub history: Vec<ChatMsg>,
     pub mode: String,
     pub plan_mode: bool,
+    /// spec mode (Kiro): requirements → design → tasks ก่อนลงมือ (งานใหญ่)
+    pub spec_mode: bool,
     pub approved_plan: Option<PlanInjection>,
     pub root: Option<PathBuf>,
     pub trusted: bool,
     pub signal: Arc<AtomicBool>,
+    /// โมเดลของ run นี้ (ถ้าไม่ระบุ → ใช้ของ config กลาง)
+    /// — ต้องเป็นราย-run เพราะแต่ละแชทรันพร้อมกันได้ (ค่ากลางจะถูกเขียนทับ)
+    pub model: Option<String>,
+    /// API key ของ run นี้ (key ของผู้ใช้ → key ของเครื่อง)
+    pub api_key: Option<String>,
+    /// โมเดลที่ใช้ "อ่านอารมณ์" แยกจากโมเดลหลัก (รอบ #11)
+    /// — ว่าง = ใช้โมเดลหลัก (ช้ากว่า แต่ไม่ต้องตั้งค่าเพิ่ม)
+    pub affect_model: Option<String>,
     pub emit: EventSink,
     /// ส่งผล run_command เข้าแผง run ของ UI
     pub on_run: Option<exec::RunSink>,
@@ -85,10 +99,14 @@ impl Default for RunOptions {
             history: Vec::new(),
             mode: "research".to_string(),
             plan_mode: false,
+            spec_mode: false,
             approved_plan: None,
             root: None,
             trusted: true,
             signal: Arc::new(AtomicBool::new(false)),
+            model: None,
+            api_key: None,
+            affect_model: None,
             emit: Arc::new(|_| {}),
             on_run: None,
             on_plan: None,
@@ -140,7 +158,126 @@ fn trim_tool_results(messages: &mut [Value], keep: usize, trim_chars: usize) {
 // agent loop
 // ---------------------------------------------------------------------
 pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Result<String> {
-    let cfg = agent.config.read().clone();
+    // snapshot ค่าเริ่มต้น + ทับด้วยค่าของ run นี้ (model/key รายแชท → รันพร้อมกันได้
+    // โดยไม่ต้องแตะ config กลาง ซึ่งเดิมถูกเขียนทับจนแชทหนึ่งไปแย่งโมเดลของอีกแชท)
+    let mut cfg = agent.config.read().clone();
+    if let Some(m) = opts.model.as_ref().filter(|m| !m.trim().is_empty()) {
+        cfg.model = m.clone();
+    }
+    if let Some(k) = opts.api_key.as_ref().filter(|k| !k.trim().is_empty()) {
+        cfg.api_key = Some(k.clone());
+    }
+
+    let emit = opts.emit.clone();
+    let log = |line: String| emit(AgentEvent::Log(line));
+
+    // ---- AFFECT: แยกอารมณ์ผู้ใช้ออกจากเนื้อหางาน + เตรียมบริบทแชท ----
+    // (orchestrator เท่านั้น — sub-agent ไม่ต้องรู้บริบทของแชท)
+    let prepared_history: Vec<affect::Msg> = affect::prepare_session_history(
+        &opts
+            .history
+            .iter()
+            .map(|m| (m.role.clone(), m.content.clone()))
+            .collect::<Vec<_>>(),
+        cfg.max_history_msgs,
+        cfg.max_history_chars,
+        cfg.max_history_total_chars,
+    );
+    let mut user_state = affect::analyze(user_task);
+
+    // ---- AFFECT ชั้น LLM (รอบ #11): ให้โมเดลตัดสินใจเรื่องอารมณ์ + มีคำขอจริงไหม ----
+    // regex ยัง sanitize คำหยาบเสมอ · ถ้า LLM พัง/ช้า/ตอบผิดรูป → ใช้ผลแบบ regex (ไม่ล้มแอป)
+    if opts.depth == 0 {
+        let affect_model = opts
+            .affect_model
+            .as_ref()
+            .filter(|m| !m.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| cfg.model.clone());
+        if opts
+            .affect_model
+            .as_ref()
+            .map(|m| m.trim().is_empty())
+            .unwrap_or(true)
+            && affect_llm::warn_main_model_once()
+        {
+            log("💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง \"โมเดลตัดอารมณ์\" แยกเพื่อความเร็ว".to_string());
+        }
+        let recent: Vec<(String, String)> = prepared_history
+            .iter()
+            .rev()
+            .take(affect_llm::RECENT_CTX_MSGS)
+            .rev()
+            .cloned()
+            .collect();
+        match affect_llm::analyze(
+            &agent.llm,
+            &cfg,
+            &affect_model,
+            user_task,
+            &recent,
+            &opts.signal,
+        )
+        .await
+        {
+            Ok(p) => {
+                affect_llm::merge(&mut user_state, &p);
+                log(format!(
+                    "🧠 affect จาก LLM: tone={} · มีคำขอ={}",
+                    user_state.tone.label(),
+                    if user_state.actionable { "yes" } else { "no" }
+                ));
+            }
+            Err(e) => {
+                log(format!("⚠️ affect LLM ไม่สำเร็จ ({e}) → ใช้ regex"));
+            }
+        }
+    }
+
+    let session_focus = if opts.depth == 0 {
+        affect::focus_block(&prepared_history)
+    } else {
+        None
+    };
+    let tone_block = if opts.depth == 0 {
+        affect::tone_block(&user_state)
+    } else {
+        None
+    };
+    // งานที่ส่งให้โมเดล: ตัดคำหยาบแล้ว · ถ้าไม่มีคำขอจริง → reframe ให้โมเดลตอบรับอารมณ์ + ถามกลับ
+    let task_text = if user_state.actionable {
+        user_state.task.clone()
+    } else if user_state.profanity || user_state.tone != affect::Tone::Neutral {
+        affect::REFRAMED_TASK.to_string()
+    } else {
+        user_state.task.clone()
+    };
+
+    // ---- PROGRESSIVE DISCLOSURE: skill ที่ตรงกับงานโหลดเต็ม · ที่เหลืออยู่ในแคตตาล็อก ----
+    // (orchestrator เท่านั้น — sub-agent ไม่ต้องรู้เรื่อง skill)
+    let all_skills = skills::load_skills(&agent.store);
+    let relevant_skills = if opts.depth == 0 {
+        // ⚠️ ใช้ "task" (คำขอที่ LLM สกัดมา / หรือ cleaned ตอน fallback) ไม่ใช่ REFRAMED_TASK
+        // (ตอน reframe, task_text คือข้อความอังกฤษ → คำในนั้นเช่น "session/request" อาจไป match skill ผิดตัว)
+        skills::relevant_for_task(&user_state.task, &all_skills)
+    } else {
+        Vec::new()
+    };
+    let hidden_count = if opts.depth == 0 {
+        all_skills.len().saturating_sub(relevant_skills.len())
+    } else {
+        0
+    };
+    let skill_catalog = if opts.depth == 0 && hidden_count > 0 {
+        let hidden: Vec<crate::state::SkillEntry> = all_skills
+            .iter()
+            .filter(|s| !relevant_skills.iter().any(|r| r.name == s.name))
+            .cloned()
+            .collect();
+        Some(skills::catalog(&hidden))
+    } else {
+        None
+    };
 
     let mut tools = match &opts.tools {
         Some(t) => t.clone(),
@@ -148,30 +285,33 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             &opts.mode,
             &tools::ToolOptions {
                 trusted: opts.trusted,
+                save: opts.plan_mode || opts.spec_mode,
+                done: opts.approved_plan.is_some(),
+                has_hidden_skills: hidden_count > 0,
                 ..Default::default()
             },
-            &skills::load_skills(&agent.store),
+            &relevant_skills,
         ),
     };
 
-    let emit = opts.emit.clone();
-    let log = |line: String| emit(AgentEvent::Log(line));
-
     // ---- system prompt (orchestrator เท่านั้นที่ได้ playbook/evals/AGENTS.md) ----
-    let (system, sys_logs) = build_system(agent, user_task, &opts);
+    let (system, sys_logs) = build_system(
+        agent,
+        &task_text,
+        &opts,
+        session_focus.as_deref(),
+        tone_block.as_deref(),
+        skill_catalog.as_deref(),
+    );
     for l in sys_logs {
         log(l);
     }
 
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system })];
-    let history_start = opts.history.len().saturating_sub(cfg.max_history_msgs);
-    for m in opts.history.iter().skip(history_start) {
-        messages.push(json!({
-            "role": m.role,
-            "content": exec::truncate(&m.content, cfg.max_history_chars)
-        }));
+    for (role, content) in &prepared_history {
+        messages.push(json!({ "role": role, "content": content }));
     }
-    messages.push(json!({ "role": "user", "content": user_task }));
+    messages.push(json!({ "role": "user", "content": task_text }));
 
     if !opts.no_banner {
         log(format!("Task: {user_task}"));
@@ -198,7 +338,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let mut tools_used: HashMap<String, u32> = HashMap::new();
     let mut cache: HashMap<String, String> = HashMap::new();
     let mut steps_used = 0u32;
-    let mut outcome: Option<&'static str> = None;
+    let outcome: Option<&'static str>;
     let run_id = format!(
         "{:x}{}",
         playbook::now_ms(),
@@ -248,7 +388,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 .await;
             match r {
                 Ok(m) => m,
-                Err(e) => {
+                Err(_e) => {
                     // stream พัง → ลองแบบไม่ stream ก่อนยอมแพ้
                     let emit4 = emit.clone();
                     let mut on_retry2 = move |line: &str| emit4(AgentEvent::Log(line.to_string()));
@@ -343,7 +483,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             )
             .await;
 
-            for r in results {
+            for r in &results {
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": r.id,
@@ -358,6 +498,46 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                     .any(|t| t.pointer("/function/name") == spec.pointer("/function/name"))
                 {
                     tools.push(spec);
+                }
+            }
+
+            // ---- โหมดแผน/สเปก: บันทึกแผนเสร็จ → จบรอบที่นี้ รอผู้ใช้อนุมัติ ----
+            // (ไม่ให้โมเดลกิน step ต่อจนชน maxSteps แล้วตอบว่า "Stopped: reached max steps")
+            if opts.plan_mode || opts.spec_mode {
+                let saved = msg.tool_calls.iter().any(|tc| {
+                    tc.function.name == "save_plan"
+                        && results
+                            .iter()
+                            .any(|r| r.id == tc.id && r.result.contains("saved"))
+                });
+                if saved {
+                    let note = if opts.spec_mode {
+                        "สเปกพร้อมอนุมัติแล้ว — กดปุ่มอนุมัติในแชตเพื่อให้ผมลงมือทำตามงาน"
+                    } else {
+                        "แผนพร้อมอนุมัติแล้ว — กดปุ่มอนุมัติในแชตเพื่อให้ผมลงมือทำตามแผน"
+                    };
+                    log("  แผนบันทึกแล้ว — จบรอบรอผู้ใช้อนุมัติ".to_string());
+                    outcome = Some(if errors.is_empty() {
+                        "ok"
+                    } else {
+                        "answered-with-errors"
+                    });
+                    log(format!("  ⛁ session total ~{tok_total} tok"));
+                    finalize(
+                        agent,
+                        &opts,
+                        user_task,
+                        &run_id,
+                        &cfg,
+                        steps_used,
+                        &tools_used,
+                        &errors,
+                        tok_total,
+                        outcome.unwrap(),
+                        &emit,
+                    )
+                    .await;
+                    return Ok(note.to_string());
                 }
             }
             continue;
@@ -420,7 +600,14 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
 // ---------------------------------------------------------------------
 // system prompt
 // ---------------------------------------------------------------------
-fn build_system(agent: &Agent, user_task: &str, opts: &RunOptions) -> (String, Vec<String>) {
+fn build_system(
+    agent: &Agent,
+    user_task: &str,
+    opts: &RunOptions,
+    session_focus: Option<&str>,
+    tone_block: Option<&str>,
+    skill_catalog: Option<&str>,
+) -> (String, Vec<String>) {
     if opts.depth != 0 {
         return (prompt::SYSTEM_PROMPT.to_string(), Vec::new());
     }
@@ -439,6 +626,7 @@ fn build_system(agent: &Agent, user_task: &str, opts: &RunOptions) -> (String, V
         &opts.mode,
         opts.trusted,
         opts.plan_mode,
+        opts.spec_mode,
         opts.approved_plan.as_ref(),
         &memory_keys,
         if pb.is_empty() {
@@ -453,7 +641,29 @@ fn build_system(agent: &Agent, user_task: &str, opts: &RunOptions) -> (String, V
         },
         ag.as_deref(),
         &today,
+        session_focus,
+        tone_block,
+        skill_catalog,
     )
+}
+
+// ---------------------------------------------------------------------
+// STREAMING TOOL-OUTPUT (§5 #3) — ส่งผล tool ออกไปให้ผู้ใช้เห็น "สด"
+// ---------------------------------------------------------------------
+/// ย่อผล tool ให้เหลือ 1 บรรทัดเดียว (ไม่เกิน n ตัวอักษร) — ไม่มี newlines
+/// ⚠️ parity: คู่กับ previewToolResult ใน research-agent.js
+pub fn preview_tool_result(s: &str, n: usize) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= n {
+        flat
+    } else {
+        let cut: String = flat.chars().take(n).collect();
+        format!("{cut}…")
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -528,7 +738,7 @@ async fn run_tool_calls(
         let name = tc.function.name.clone();
         let id = tc.id.clone();
         let emit2 = emit.clone();
-        let run_id = run_id.clone();
+        let run_id = run_id.to_string();
 
         futs.push(async move {
             let result = match cached {
@@ -545,7 +755,18 @@ async fn run_tool_calls(
                         )));
                     }
                     match exec::run_tool(&name, &args, &ctx).await {
-                        Ok(r) => r,
+                        Ok(r) => {
+                            // ---- STREAMING TOOL-OUTPUT: ส่งผล tool ออกไปทีละตัวทันที ----
+                            // ผู้ใช้เห็นผลลัพธ์ของแต่ละ tool ขณะที่ยังรันอยู่ ไม่ต้องรอจนจบ
+                            if !r.trim().is_empty() {
+                                emit2(AgentEvent::Log(format!(
+                                    "  ← {}: {}",
+                                    name,
+                                    preview_tool_result(&r, 240)
+                                )));
+                            }
+                            r
+                        }
                         Err(e) => {
                             let msg = format!("Error: {}", e);
                             emit2(AgentEvent::Log(format!("  ✗ {msg}")));
@@ -775,6 +996,8 @@ pub async fn run_subagent(
         temp: opts.temp,
         trusted: opts.trusted,
         signal: opts.signal.clone(),
+        model: opts.model.clone(),
+        api_key: opts.api_key.clone(),
         emit: emit.clone(),
         ..Default::default()
     };

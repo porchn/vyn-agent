@@ -13,6 +13,9 @@ agent_plan.json
 agent_checkpoints/
 agent_checkpoints.json
 
+# ---- โฟลเดอร์เริ่มต้นของแชททั่วไป (data_dir/general) ----
+general/
+
 # ---- generated output ----
 reports/
 
@@ -25,3 +28,13 @@ agent_workspaces.json
 agent_sessions.json
 /workspaces/
 desktop/src-tauri/target/
+desktop/src-tauri/check.log
+desktop/src-tauri/test.log
+desktop/tauri-build.log
+desktop/dist/
+desktop/app-icon.png
+desktop/tools/shot-*.png
+desktop/tools/*.png
+desktop/tools/*.log
+desktop/*.log
+desktop-rust-port.zip

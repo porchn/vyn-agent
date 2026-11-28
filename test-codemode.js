@@ -3,7 +3,7 @@
  * ครอบคลุม:
  *  A) flow จริง: file_read → file_edit → run_command (ต้องได้ output "PASS") → คำตอบจบ
  *  B) run_command destructive (rm -rf /) ต้องถูก block และ error กลับเข้า context ได้
- *  C) getTools("code") มี 13 tools / research มี 10 (ไม่มี code tools)
+ *  C) getTools("code") มี 15 tools / research มี 13 (ไม่มี code tools)
  *  D) system prompt โหมด code มี VERIFICATION GATE — research ไม่มี
  *  E) file_edit แบบ oldString ซ้ำหลายจุด → ต้อง error ให้เพิ่ม context (ACI: ทำพลาดยาก)
  *  F) file_grep คืน path:line ถูกไฟล์
@@ -30,6 +30,17 @@ try { fs.unlinkSync(process.env.AGENT_PLAYBOOK_FILE); } catch {}
 
 const errors = [];
 const assert = (name, cond) => { console.log((cond ? "PASS" : "FAIL") + " — " + name); if (!cond) errors.push(name); };
+const skip = (name) => { console.log("SKIP — " + name); };
+
+// หลัง commit 257696d run_command รันใน Docker sandbox → ถ้าเครื่องไม่มี Docker daemon
+// ข้อที่ต้องรันคำสั่งจริงจะข้าม (ไม่ fail) เหมือน test-workspace.js
+const { execFileSync } = require("node:child_process");
+const hasDocker = (() => {
+  try {
+    execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], { stdio: "ignore", timeout: 8000 });
+    return true;
+  } catch { return false; }
+})();
 
 // ---------- mock world: OpenRouter chat ตามจำนวน assistant ที่คุยไปแล้ว ----------
 let turnsScenarios = null; // set เป็น array ต่อ scenario
@@ -84,6 +95,13 @@ const sysPrompt = (body) => body.messages.find((m) => m.role === "system")?.cont
         const tms = body.messages.filter((m) => m.role === "tool");
         if (tms.length) results.push(String(tms[tms.length - 1].content));
       }
+      // AFFECT ชั้น LLM (รอบ #11) — ตอบ JSON ให้ถูกรูป (ไม่ให้หลุดไปเรียกเน็ตจริง)
+      if (/affect reader/.test(sysPrompt(body))) {
+        const u = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
+        const msg = (u.split("NEW MESSAGE:\n")[1] || "").trim();
+        const text = JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }) } }] });
+        return { ok: true, status: 200, json: async () => JSON.parse(text), text: async () => text };
+      }
     } catch {}
     return realFetch(url, opts);
   };
@@ -101,7 +119,11 @@ const sysPrompt = (body) => body.messages.find((m) => m.role === "system")?.cont
     tools: getTools("code"), mode: "code", maxSteps: 6, noBanner: true,
   });
   sawSys = lastFirstSys;
-  assert("A0 run_command ได้ exit 0 + output PASS", results.some((r) => /pass/i.test(r) && /exit 0/.test(r)));
+  if (hasDocker) {
+    assert("A0 run_command ได้ exit 0 + output PASS", results.some((r) => /pass/i.test(r) && /exit 0/.test(r)));
+  } else {
+    skip("A0 run_command ใน Docker sandbox (ไม่มี Docker daemon ในเครื่องนี้)");
+  }
 
   assert("A1 system prompt code mode มี VERIFICATION GATE", /VERIFICATION GATE/.test(sawSys));
   assert("A2 คำตอบอ้าง output จริง (PASS)", /PASS/.test(answerA));
@@ -111,9 +133,25 @@ const sysPrompt = (body) => body.messages.find((m) => m.role === "system")?.cont
 
   // -------- Scenario C/D: tools list + system prompt โหมด research --------
   const codeT = getTools("code"), resT = getTools("research");
-  assert("C1 code mode มี 14 tools", codeT.length === 14);   // 10 built-in + 3 code + tool_create (Circuit 2)
-  assert("C2 research mode มี 11 tools", resT.length === 11); // 10 built-in + tool_create
+  // 257696d เพิ่ม PROJECT_READ_TOOLS (file_list + file_grep) เข้าทุกโหมด
+  assert("C1 code mode มี 15 tools", codeT.length === 15);   // 10 built-in + 2 project-read + 2 code + tool_create (Circuit 2)
+  assert("C2 research mode มี 13 tools", resT.length === 13); // 10 built-in + 2 project-read + tool_create
   assert("C3 research ไม่มี run_command", !resT.some((t) => t.function.name === "run_command"));
+
+  // -------- Scenario C4: โหมดวางแผน/สเปก = รอบอ่านอย่างเดียว (ห้ามแก้ไฟล์/รันคำสั่ง) --------
+  // ⚠️ parity: คู่กับ unit test planning_round_is_read_only ใน Rust (tools.rs)
+  const planT = getTools("code", { trusted: true, save: true, done: false, task: "ทำแผน" });
+  const planNames = planT.map((t) => t.function.name);
+  assert("C4 โหมดแผน: ไม่มี file_write", !planNames.includes("file_write"));
+  assert("C4 โหมดแผน: ไม่มี file_edit", !planNames.includes("file_edit"));
+  assert("C4 โหมดแผน: ไม่มี run_command", !planNames.includes("run_command"));
+  assert("C4 โหมดแผน: ไม่มี tool_create", !planNames.includes("tool_create"));
+  assert("C4 โหมดแผน: มี save_plan", planNames.includes("save_plan"));
+  assert("C4 โหมดแผน: ยังอ่านไฟล์ได้", planNames.includes("file_read"));
+  const doneT = getTools("code", { trusted: true, save: false, done: true, task: "ทำตามแผน" });
+  const doneNames = doneT.map((t) => t.function.name);
+  assert("C5 แผนอนุมัติแล้ว: กลับมามี tool แก้ไฟล์", doneNames.includes("file_write") && doneNames.includes("file_edit"));
+  assert("C5 แผนอนุมัติแล้ว: มี plan_done", doneNames.includes("plan_done"));
 
   // run โหมด research จริงหนึ่งครั้งเพื่อจับ system prompt
   turnsScenarios = [[{ content: "จบ" }], ...Array.from({ length: 20 }, () => [{ content: "done" }])];

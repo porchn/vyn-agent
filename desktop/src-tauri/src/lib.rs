@@ -19,21 +19,43 @@ use agent::Agent;
 use config::Config;
 use parking_lot::{Mutex, RwLock};
 use state::Store;
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-/// งานที่รอคิว (ลึก 1 ชิ้น เหมือน JS — คิวเต็ม = error)
+/// งานที่รอคิว (ลึก 1 ชิ้นต่อแชท เหมือน JS — คิวเต็ม = error)
 #[derive(Clone)]
 pub struct QueuedRun {
+    /// id ของแชทเจ้าของงาน (คิว/สัญญาณแยกตามแชท — แชทคนละแชทรันพร้อมกันได้)
+    pub chat: String,
+    /// id ของ run (ผูก event กลับแชทเจ้าของ — ไม่เดา)
+    pub run_id: String,
     pub task: String,
     pub model: Option<String>,
+    /// โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
+    pub affect_model: Option<String>,
     pub temp: Option<f64>,
     pub max_steps: Option<usize>,
     pub history: Vec<agent::ChatMsg>,
     pub mode: String,
     pub plan_mode: bool,
+    /// spec mode (Kiro): requirements → design → tasks ก่อนลงมือ (งานใหญ่)
+    pub spec_mode: bool,
     pub approved_plan: Option<agent::prompt::PlanInjection>,
     pub ws: Option<String>,
+    /// key ที่เลือกไว้สำหรับ run นี้ (key ของผู้ใช้ → key ของเครื่อง)
+    pub api_key: Option<String>,
+    /// ที่มาของ key (ไว้ log ให้ผู้ใช้รู้ว่าใช้ key ตัวไหน)
+    pub key_source: String,
+}
+
+/// สถานะการรันของ "หนึ่งแชท" — แยกกันทุกแชท ไม่มี state ใดร่วมกัน
+#[derive(Default)]
+pub struct RunSlot {
+    /// signal ของ run ที่กำลังทำงานในแชทนี้ (None = ว่าง)
+    pub signal: Option<Arc<AtomicBool>>,
+    /// คิวของแชทนี้ (ลึก 1 — คิวของแชทอื่นไม่มีผลกับแชทนี้)
+    pub queue: Vec<QueuedRun>,
 }
 
 /// state กลางของแอป — เก็บใน Tauri (manage)
@@ -43,12 +65,9 @@ pub struct AppState {
     pub agent: Agent,
     pub sessions: auth::Sessions,
     pub login_guard: auth::LoginGuard,
-    /// มี run กำลังทำงานอยู่ไหม (กันยิงพร้อมกัน)
-    pub running: Arc<AtomicBool>,
-    /// signal ของ run ปัจจุบัน (ปุ่ม Stop)
-    pub current_run: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    /// คิวงาน (ลึก 1)
-    pub queue: Arc<Mutex<Vec<QueuedRun>>>,
+    /// สถานะการรัน **รายแชท** (chat id → run ที่กำลังทำ + คิวของแชทนั้น)
+    /// — แยกกันทุกแชท แชทคนละแชทรันพร้อมกันได้โดยไม่ต้องรอกัน
+    pub runs: Arc<Mutex<HashMap<String, RunSlot>>>,
 }
 
 impl AppState {
@@ -57,15 +76,14 @@ impl AppState {
         let store = Store::new(cfg.data_dir.clone());
         let config = Arc::new(RwLock::new(cfg));
         let agent = Agent::new(config.clone(), store.clone());
+        let sessions = auth::Sessions::load(&store);
         AppState {
             config,
             store,
             agent,
-            sessions: auth::Sessions::default(),
+            sessions,
             login_guard: auth::LoginGuard::default(),
-            running: Arc::new(AtomicBool::new(false)),
-            current_run: Arc::new(Mutex::new(None)),
-            queue: Arc::new(Mutex::new(Vec::new())),
+            runs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -129,8 +147,13 @@ pub fn run() {
             commands::add_workspace,
             commands::remove_workspace,
             commands::list_tree,
+            commands::create_dir,
+            commands::rename_path,
+            commands::delete_path,
+            commands::move_path,
             commands::read_file,
             commands::write_file,
+            commands::suggest_title,
             commands::list_worktrees,
             commands::create_worktree,
             commands::remove_worktree,
@@ -145,6 +168,7 @@ pub fn run() {
             commands::list_users,
             commands::add_user,
             commands::remove_user,
+            commands::app_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

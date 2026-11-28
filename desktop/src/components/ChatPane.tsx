@@ -1,48 +1,120 @@
 import { useEffect, useRef, useState } from "react";
-import { store, type StoreState } from "../store";
+import { store, TOOL_ICONS, TOOL_LABELS, type StoreState } from "../store";
 import Markdown from "./Markdown";
-import type { ChatEntry, RunResult } from "../types";
+import DetailPanel from "./ChatDetails";
+import Icon from "./icons";
+import type { ChatEntry } from "../types";
 
-function ActivityCard({ entry }: { entry: Extract<ChatEntry, { kind: "activity" }> }) {
-  const [open, setOpen] = useState(false);
+const QUICK_QUERIES = [
+  {
+    label: "ค้นคว้าพร้อมแหล่งอ้างอิง",
+    desc: "สรุปจากเว็บจริง พร้อมลิงก์ต้นทาง",
+    prompt:
+      "ค้นคว้าข้อมูลเกี่ยวกับ … จากแหล่งที่เชื่อถือได้ สรุปประเด็ดสำคัญพร้อมแหล่งอ้างอิง",
+  },
+  {
+    label: "สรุปประเด็ดสำคัญ",
+    desc: "แตกเป็นหัวข้อย่อย อ่านง่าย",
+    prompt: "ช่วยสรุปข้อมูลต่อไปนี้ให้เข้าใจง่าย แยกเป็นประเด็ดสำคัญ: …",
+  },
+  {
+    label: "เปรียบเทียบตัวเลือก",
+    desc: "เหมือน · ต่าง · ข้อดี · ข้อจำกัด",
+    prompt: "เปรียบเทียบ … กับ … โดยสรุปจุดเหมือน จุดต่าง จุดดี และข้อจำกัด",
+  },
+];
+
+type ActivityEntry = Extract<ChatEntry, { kind: "activity" }>;
+type UserEntry = Extract<ChatEntry, { kind: "user" }>;
+type RunStatus = "running" | "queued" | "done";
+
+/** สรุปสถานะการทำงานเป็นข้อความบรรทัดเดียว (ไม่ใช้กล่อง) — ไอคอน flat */
+function summaryParts(entry: ActivityEntry | null): React.ReactNode[] {
+  if (!entry) return [];
   const c = entry.counts;
-  const chips: { cls: string; text: string }[] = [];
-  if (c.steps) chips.push({ cls: "", text: `⚡ ${c.steps}` });
-  if (c.tools) chips.push({ cls: "", text: `🛠 ${c.tools}` });
-  if (c.web) chips.push({ cls: "", text: `🌐 ${c.web}` });
-  if (c.agents) chips.push({ cls: "", text: `👥 ${c.agents}` });
-  if (c.tokens) chips.push({ cls: "tok", text: `⛁ ${c.tokens}` });
-  if (c.errors) chips.push({ cls: "err", text: `⚠ ${c.errors}` });
-  if (c.queued) chips.push({ cls: "", text: `⏳ ${c.queued}` });
-
-  return (
-    <div className="activity">
-      <div className="activity-head" onClick={() => setOpen(!open)}>
-        <span className="chips">
-          {chips.length ? (
-            chips.map((ch, i) => (
-              <span key={i} className={`chip ${ch.cls}`}>
-                {ch.text}
-              </span>
-            ))
-          ) : (
-            <span className="chip">กำลังทำงาน…</span>
-          )}
+  const parts: React.ReactNode[] = [];
+  if (c.steps) {
+    parts.push(
+      <span className="status-part" key="steps">
+        <Icon name="bolt" size={11} /> {c.steps} steps
+      </span>
+    );
+  }
+  for (const key of Object.keys(TOOL_ICONS)) {
+    const n = c.perTool?.[key];
+    if (n) {
+      parts.push(
+        <span className="status-part" key={key}>
+          <Icon name={TOOL_ICONS[key]} size={11} /> {n} {TOOL_LABELS[key]}
         </span>
-        <span className="spacer" />
-        <span className="chip">{open ? "▲ ซ่อน" : "▼ ดู"}</span>
-      </div>
-      {open && (
-        <div className="activity-body">
-          {entry.logs.join("\n")}
-          {entry.runs.map((r: RunResult, i: number) => (
-            <div className="run-block" key={i}>
-              🧪 {r.cmd} → exit {r.code} ({r.ms} ms)
-              {r.text ? `\n${r.text}` : ""}
-            </div>
-          ))}
-        </div>
-      )}
+      );
+    }
+  }
+  if (c.perTool?.custom) {
+    parts.push(
+      <span className="status-part" key="custom">
+        <Icon name="tool" size={11} /> {c.perTool.custom} custom
+      </span>
+    );
+  }
+  if (c.queued) {
+    parts.push(
+      <span className="status-part" key="queued">
+        <Icon name="queue" size={11} /> รอคิว
+      </span>
+    );
+  }
+  if (c.tokens) {
+    parts.push(
+      <span className="status-part" key="tok">
+        <Icon name="chip" size={11} /> {c.tokens.toLocaleString()} tok
+      </span>
+    );
+  }
+  if (c.errors) {
+    parts.push(
+      <span className="status-part warn" key="err">
+        <Icon name="alert" size={11} /> {c.errors} errors
+      </span>
+    );
+  }
+  return parts;
+}
+
+/** นาฬิกานับเวลาที่กำลังรัน (Manus: แสดงเวลาที่กำลังทำงาน) */
+function RunningTimer({ since }: { since: number }) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    const tick = () => setSec(Math.max(0, Math.round((Date.now() - since) / 1000)));
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [since]);
+  return <span className="mono-dim">{sec}s</span>;
+}
+
+const STATUS_TEXT: Record<RunStatus, string> = {
+  running: "กำลังทำงาน…",
+  queued: "รอคิว…",
+  done: "ทำงานเสร็จแล้ว",
+};
+
+/** บรรทัดสถานะ (ตัวอักษร + ไอคอน) — ใช้ทั้งตอนรันและใต้คำตอบ */
+function StatusLine({
+  activity,
+  status,
+  since,
+}: {
+  activity: ActivityEntry | null;
+  status: RunStatus;
+  since: number;
+}) {
+  return (
+    <div className="status-line">
+      <span className={"status-dot" + (status === "running" ? " busy" : "")} />
+      <span className="status-text">{STATUS_TEXT[status]}</span>
+      {summaryParts(activity)}
+      {status === "running" && <RunningTimer since={since} />}
     </div>
   );
 }
@@ -57,21 +129,23 @@ function PlanCard({
   const done = entry.plan.steps.filter((s) => s.done).length;
   return (
     <div className="plan-card">
-      <h4>📋 {entry.plan.title || "แผนงาน"}</h4>
+      <h4>
+        <Icon name="clipboard" size={14} /> {entry.plan.title || "แผนงาน"}
+      </h4>
       <ol>
         {entry.plan.steps.map((s, i) => (
           <li key={i} className={s.done ? "done" : ""}>
-            {s.text}
+            <Icon name={s.done ? "check" : "circle"} size={12} /> {s.text}
           </li>
         ))}
       </ol>
-      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      <div className="row">
         <span className="badge">
           {done}/{entry.plan.steps.length} เสร็จแล้ว
         </span>
         {state.plan && (
-          <button className="primary" onClick={() => store.approvePlan()}>
-            ✅ อนุมัติแผนแล้วเริ่มทำ
+          <button className="primary" onClick={() => void store.approvePlan()}>
+            <Icon name="check" size={13} /> อนุมัติแผนแล้วเริ่มทำ
           </button>
         )}
       </div>
@@ -79,58 +153,236 @@ function PlanCard({
   );
 }
 
-export default function ChatPane({ state }: { state: StoreState }) {
+/** คำตอบของ agent + สถานะใต้ข้อความ + ปุ่มจัดการ + แผงรายละเอียดแบบ inline */
+function AnswerBubble({
+  entryId,
+  text,
+  activity,
+  userEntry,
+  busy,
+  detailOpen,
+}: {
+  entryId: string;
+  text: string;
+  activity: ActivityEntry | null;
+  userEntry: UserEntry | null;
+  busy: boolean;
+  detailOpen: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = () => {
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    });
+  };
+
+  return (
+    <div className="msg-answer">
+      <div className="agent-head">
+        <span className="agent-avatar" aria-hidden>
+          AI
+        </span>
+        <span className="answer-name">Agent</span>
+      </div>
+
+      <Markdown text={text} />
+
+      {/* ---- สถานะการทำงาน: ข้อความ + ไอคอน ไม่แยกกล่อง ---- */}
+      {activity && <StatusLine activity={activity} status="done" since={0} />}
+
+      {/* ---- ปุ่มจัดการคำตอบ ---- */}
+      <div className="answer-actions">
+        <button className="mini" onClick={copy} title="คัดลอกข้อความคำตอบ">
+          <Icon name={copied ? "check" : "copy"} size={12} />
+          {copied ? "คัดลอกแล้ว" : "คัดลอก"}
+        </button>
+        <button
+          className="mini"
+          onClick={() => userEntry && void store.resend(userEntry.id)}
+          disabled={!userEntry || busy}
+          title="ถามคำถามเดิมอีกครั้ง"
+        >
+          <Icon name="refresh" size={12} /> ตอบใหม่
+        </button>
+        <button
+          className={"mini" + (detailOpen ? " on" : "")}
+          onClick={() => store.openDetails(detailOpen ? null : entryId)}
+          title="ดูรายละเอียดของรอบสนทนานี้ (tool, log, ผลรันคำสั่ง)"
+          aria-expanded={detailOpen}
+        >
+          <Icon name="info" size={12} /> รายละเอียด
+        </button>
+      </div>
+
+      {/* ---- รายละเอียด: แสดงใต้ข้อความ (ไม่ใช่ popup) ---- */}
+      {detailOpen && (
+        <DetailPanel
+          activity={activity}
+          question={userEntry}
+          onClose={() => store.openDetails(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function ChatPane({
+  state,
+  onPrompt,
+}: {
+  state: StoreState;
+  onPrompt: (p: string) => void;
+}) {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [state.entries.length, state.entries]);
 
+  const queued = state.queuedSessions.includes(state.currentSessionId);
+  const busy = state.running || queued;
+
+  // เวลาเริ่มของรอบที่กำลังรัน
+  const lastActivity = [...state.entries]
+    .reverse()
+    .find((e) => e.kind === "activity");
+  const runSince =
+    lastActivity?.kind === "activity"
+      ? lastActivity.logs.length
+        ? Date.now() - 60_000
+        : Date.now() - 1000
+      : Date.now();
+
   if (!state.entries.length) {
     return (
       <div className="chat">
-        <div className="empty">
-          <div style={{ fontSize: 34, marginBottom: 10 }}>🤖</div>
-          <div>ถามอะไรก็ได้ — agent จะค้นคว้า วิเคราะห์ และสะสมบทเรียนไว้ให้รอบหน้า</div>
-          <div style={{ marginTop: 6, fontSize: 12, opacity: 0.75 }}>
-            โหมด 💻 code เปิดเครื่องมือแก้ไฟล์ / รันคำสั่ง (admin เท่านั้น)
+        <div className="welcome-screen">
+          <div className="welcome-kicker">พื้นที่ค้นคว้า</div>
+          <h1>ค้นคว้าเรื่องอะไรอยู่?</h1>
+          <p className="intro">
+            ถามคำถาม เลือกโหมดทำงาน แล้วดูคำตอบพร้อมที่มาของข้อมูล
+          </p>
+          <div className="starter-label">ลองเริ่มจาก</div>
+          <div className="quick-queries">
+            {QUICK_QUERIES.map((q) => (
+              <button
+                key={q.label}
+                className="quick-query"
+                onClick={() => onPrompt(q.prompt)}
+              >
+                <b>{q.label}</b>
+                <span>{q.desc}</span>
+              </button>
+            ))}
+          </div>
+          <div className="starter-foot">
+            คำตอบจากการค้นคว้าจะแสดงแหล่งข้อมูลไว้ในบทสนทนา
           </div>
         </div>
       </div>
     );
   }
 
+  // เดินผ่าน entries: activity จะถูกผูกกับคำตอบถัดไป (ย้ายไปใต้ข้อความ AI)
+  const blocks: React.ReactNode[] = [];
+  let pendingActivity: ActivityEntry | null = null;
+  let pendingUser: UserEntry | null = null;
+
+  for (const e of state.entries) {
+    if (e.kind === "user") {
+      // สถานะของรอบก่อนที่ไม่มีคำตอบต่อท้าย → แสดงเป็นบรรทัดเดี่ยวก่อนข้อความใหม่
+      if (pendingActivity) {
+        blocks.push(
+          <StatusLine
+            key={pendingActivity.id + "-orphan"}
+            activity={pendingActivity}
+            status="done"
+            since={runSince}
+          />
+        );
+        pendingActivity = null;
+      }
+      pendingUser = e;
+      blocks.push(
+        <div key={e.id} className="msg-user">
+          {e.text}
+        </div>
+      );
+      continue;
+    }
+    if (e.kind === "activity") {
+      pendingActivity = e;
+      continue;
+    }
+    if (e.kind === "answer") {
+      blocks.push(
+        <AnswerBubble
+          key={e.id}
+          entryId={e.id}
+          text={e.text}
+          activity={pendingActivity}
+          userEntry={pendingUser}
+          busy={busy}
+          detailOpen={state.detailId === e.id}
+        />
+      );
+      pendingActivity = null;
+      continue;
+    }
+    if (e.kind === "error") {
+      blocks.push(
+        <div key={e.id} className="msg-error">
+          <span className="ico">
+            <Icon name="alert" size={13} />
+          </span>
+          <span>{e.text}</span>
+        </div>
+      );
+      if (pendingActivity) {
+        blocks.push(
+          <StatusLine
+            key={e.id + "-act"}
+            activity={pendingActivity}
+            status="done"
+            since={runSince}
+          />
+        );
+      }
+      pendingActivity = null;
+      continue;
+    }
+    if (e.kind === "plan") {
+      blocks.push(<PlanCard key={e.id} entry={e} state={state} />);
+    }
+  }
+
+  // activity ที่ยังไม่มีคำตอบ (กำลังรัน / รอคิว / รอบที่ค้าง)
+  if (pendingActivity) {
+    blocks.push(
+      <StatusLine
+        key={pendingActivity.id}
+        activity={pendingActivity}
+        status={state.running ? "running" : queued ? "queued" : "done"}
+        since={runSince}
+      />
+    );
+  } else if (state.running || queued) {
+    blocks.push(
+      <StatusLine
+        key="running"
+        activity={null}
+        status={state.running ? "running" : "queued"}
+        since={runSince}
+      />
+    );
+  }
+
   return (
     <div className="chat">
       <div className="chat-inner">
-        {state.entries.map((e) => {
-          if (e.kind === "user")
-            return (
-              <div key={e.id} className="msg-user">
-                {e.text}
-              </div>
-            );
-          if (e.kind === "answer")
-            return (
-              <div key={e.id} className="msg-answer">
-                <Markdown text={e.text} />
-              </div>
-            );
-          if (e.kind === "error")
-            return (
-              <div key={e.id} className="msg-error">
-                ❌ {e.text}
-              </div>
-            );
-          if (e.kind === "plan")
-            return <PlanCard key={e.id} entry={e} state={state} />;
-          return <ActivityCard key={e.id} entry={e} />;
-        })}
-        {state.running && (
-          <div className="chip" style={{ alignSelf: "flex-start" }}>
-            <span className="spin" /> กำลังคิด…
-          </div>
-        )}
+        {blocks}
         <div ref={endRef} />
       </div>
     </div>

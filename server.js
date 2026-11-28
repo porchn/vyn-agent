@@ -16,7 +16,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { safePathInRoot } = require("./security-guards.js");
 const { readWorkspaceFile, writeWorkspaceFile } = require("./workspace-files.js");
-const { CONFIG, agentLoop, prepareSessionHistory, getApiKey, playbookSummary, evalSummary, getTools, loadSkills, loadAgentsRules, AGENTS_FILE, loadPlan, loadCkpts, restoreCheckpoint, diffCheckpoint } = require("./research-agent.js");
+const { CONFIG, agentLoop, getApiKey, playbookSummary, evalSummary, loadSkills, loadAgentsRules, AGENTS_FILE, loadPlan, loadCkpts, restoreCheckpoint, diffCheckpoint } = require("./research-agent.js");
 
 const PORT = Number(process.env.AGENT_PORT) || 8787;
 const ANSI_RE = /\x1b\[[0-9;]*m/g; // ลบสี ANSI ก่อนส่งไปหน้าเว็บ
@@ -271,6 +271,9 @@ async function runTask(parsed, res) {
   // Tier 1 plan mode: planMode = รอบวางแผน (ห้ามลงมือ) / approvedPlan = แผนที่ผู้ใช้กดอนุมัติแล้ว
   // sanitize approvedPlan: ยอมรับเฉพาะรูป {title, steps:[{text,done}]} ที่กลั่นแล้ว
   let planTL = !!parsed.planMode;
+  let specTL = !!parsed.specMode; // §5 spec mode (Kiro): requirements → design → tasks
+  // แผนกับสเปกเป็นคนละโหมด (UI ปิดกันให้แล้ว) — ถ้ามาทั้งคู่ให้สเปกได้เปรียบ
+  if (specTL) planTL = false;
   let approvedPlan = null;
   if (parsed.approvedPlan && Array.isArray(parsed.approvedPlan.steps)) {
     const steps = parsed.approvedPlan.steps
@@ -279,6 +282,7 @@ async function runTask(parsed, res) {
       .map((s) => ({ text: s.text.slice(0, 200), done: !!s.done }));
     if (steps.length) approvedPlan = { title: String(parsed.approvedPlan.title || "").slice(0, 120), steps };
     planTL = false; // แผนผ่านการอนุมัติแล้ว — รอบนี้ลงมือทำจริง
+    specTL = false; // เหมือนกัน — spec เสร็จแล้ว
   }
   const modeN = mode === "code" ? "code" : "research"; // กันค่าที่ไม่รู้จัก
   // งานจากคิว: header ส่งไปแล้วตอนส่ง event "queued" — ห้าม writeHead ซ้ำ (throw = ค้าง running)
@@ -310,28 +314,39 @@ async function runTask(parsed, res) {
     // (validate จาก data ไม่รับคำมั่นจาก client — แนวทางเดียวกับทุก input ของ agent)
     let useModel = DEFAULT_MODEL;
     if (model) {
-      const list = await getModelList();
-      const found = list.find((m) => m.id === model && m.tools);
-      if (!found) throw new Error(`Model "${model}" not found or doesn't support tool calling`);
+      // ดึงรายชื่อโมเดลไม่ได้ (เน็ตมีปัญหา) → ใช้ชื่อที่ผู้ใช้เลือกตามเดิม
+      // ไม่ควรทำให้ทุกแชทล้มเพราะเครื่องดึงรายชื่อโมเดลไม่สำเร็จ (เหมือนฝั่ง Rust)
+      let list = null;
+      try { list = await getModelList(); } catch (e) {
+        console.warn("[model-list] ใช้ชื่อโมเดลที่ UI ส่งมา:", e?.message || e);
+      }
+      if (list) {
+        const found = list.find((m) => m.id === model && m.tools);
+        if (!found) throw new Error(`Model "${model}" not found or doesn't support tool calling`);
+      }
       useModel = model;
     }
     CONFIG.model = useModel;
+    // โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
+    // (sanitize เท่านั้น — ถ้าไม่มีจริง LLM จะล้มเหลว → fallback เป็น regex เงียบๆ)
+    const affectModel = typeof parsed.affectModel === "string" ? parsed.affectModel.trim().slice(0, 120) : "";
     // settings จาก UI — validate ทุกค่า ไม่เอาหม้อแห้งจาก client
     const useTemp = typeof temp === "number" && temp >= 0 && temp <= 2 ? temp : null;
     const useSteps = Number.isInteger(maxSteps) ? Math.min(Math.max(maxSteps, 4), 24) : undefined;
     // history: Q&A ย้อนหลังของแชตเดียวกัน → agent จำบริบทได้ cross-turn
-    // (sanitize: role/content กลั่นมาแล้วตัดสั้น กล่องเก่าถูก agent หั่นอีกทีเอง)
-    const cleanHistory = prepareSessionHistory(history);
+    // ⚠️ ส่ง "ดิบ" ให้ agentLoopCore เตรียมเอง (คู่กับ Rust: commands.rs → agent_loop)
+    //    เดิมเตรียมที่นี่แล้ว agent เตรียมซ้ำ → anchor หาย 2 รอบ
     const answer = await agentLoop(task.trim(), {
       depth: 0,
       temp: useTemp,
       maxSteps: useSteps != null ? useSteps : (modeN === "code" ? 24 : undefined),
       mode: modeN, // "research" (default) | "code" (เพิ่ม run_command/file_edit/file_grep + verification gate)
-      tools: getTools(modeN, { save: planTL, done: !!approvedPlan, trusted: authOff() || u?.role === "admin" }),
       trusted: authOff() || u?.role === "admin",
-      history: cleanHistory,
+      history: Array.isArray(history) ? history : [],
       signal: controller.signal,
       planMode: planTL,
+      specMode: specTL,
+      affectModel: affectModel || null,
       approvedPlan,
       // v16 workspace: run นี้ทำงานกับพื้นที่ทำงานที่เลือก (tools ไฟล์/run_command หมายถึงโฟลเดอร์นั้น)
       root: findWs(parsed.ws)?.dir || __dirname,

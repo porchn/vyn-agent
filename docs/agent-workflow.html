@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>โฟลการทำงานของ agent — เราทำงานยังไง และมันฉลาดพอไหม</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  :root{
+    --bg:#f7f5f0; --card:#ffffff; --line:#e9e3d6; --line-soft:#f0ece1;
+    --ink:#14171e; --ink2:#3a4256; --muted:#7c7a72;
+    --primary:#2f6f5e; --primary-soft:#e8f1ee;
+    --warn:#c97b3f; --warn-soft:#f7ece0;
+    --danger:#b06367; --danger-soft:#f8ecec;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:'Outfit',sans-serif; font-size:15px; line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+  body::before{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+    background:
+      radial-gradient(520px 320px at 12% -4%, rgba(47,111,94,.07), transparent 70%),
+      radial-gradient(460px 300px at 96% 2%, rgba(201,123,63,.06), transparent 70%);
+  }
+  .wrap{position:relative; z-index:1; max-width:980px; margin:0 auto; padding:56px 24px 80px}
+  h1,h2,h3{font-family:'DM Serif Display',serif; font-weight:400; letter-spacing:-.005em; margin:0}
+  h1{font-size:34px; line-height:1.2}
+  h2{font-size:24px; margin-bottom:6px}
+  h3{font-size:18px; font-family:'Outfit',sans-serif; font-weight:600; letter-spacing:0}
+  p{margin:0 0 10px}
+  code,.mono{font-family:'JetBrains Mono',monospace; font-size:.86em}
+  .lede{font-size:16.5px; color:var(--ink2); max-width:74ch; margin-top:14px}
+  .meta{font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--muted); margin-top:18px; padding-top:14px; border-top:1px solid var(--line)}
+  section{margin-top:52px}
+  .sec-head{display:flex; align-items:center; gap:10px; margin-bottom:14px}
+  .sec-head svg{color:var(--primary); flex:none}
+  .sec-sub{color:var(--muted); font-size:14px; margin:0 0 18px; max-width:74ch}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px; box-shadow:0 2px 8px rgba(0,0,0,.04)}
+  .diagram{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px; overflow-x:auto; box-shadow:0 4px 16px -2px rgba(0,0,0,.06)}
+  .mermaid{min-width:640px}
+  .callout{border-left:2px solid var(--primary); background:var(--primary-soft); border-radius:0 12px 12px 0; padding:14px 18px; margin-top:16px; font-size:14.5px; color:var(--ink2)}
+  .callout b{color:var(--ink)}
+  table{width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:16px; overflow:hidden; font-size:14.5px}
+  th,td{text-align:left; padding:11px 14px; border-bottom:1px solid var(--line-soft); vertical-align:top}
+  th{background:#fbfaf6; font-size:12.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600}
+  tr:last-child td{border-bottom:none}
+  td.code{font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--muted); white-space:nowrap}
+  .pill{display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:600; padding:2px 9px; border-radius:999px; white-space:nowrap}
+  .pill.good{background:var(--primary-soft); color:var(--primary)}
+  .pill.mid{background:var(--warn-soft); color:var(--warn)}
+  .pill.bad{background:var(--danger-soft); color:var(--danger)}
+  .grid3{display:grid; grid-template-columns:repeat(3,1fr); gap:14px}
+  .kv{display:grid; grid-template-columns:150px 1fr; row-gap:9px; column-gap:16px; margin:0; font-size:14px}
+  .kv dt{color:var(--muted); border-bottom:1px dashed var(--line); padding-bottom:7px}
+  .kv dd{margin:0; border-bottom:1px dashed var(--line); padding-bottom:7px; font-family:'JetBrains Mono',monospace; font-size:12.5px}
+  .stack{display:grid; gap:8px}
+  .stack-row{display:grid; grid-template-columns:190px 1fr 92px; gap:12px; align-items:center; padding:7px 0; border-bottom:1px dashed var(--line)}
+  .stack-row:last-child{border-bottom:none}
+  .stack-label{font-size:14px; color:var(--ink2)}
+  .stack-track{height:14px; background:var(--line-soft); border-radius:7px; overflow:hidden}
+  .stack-fill{height:100%; background:var(--primary); border-radius:7px}
+  .stack-fill.soft{background:#8fb9ac}
+  .stack-val{font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--muted); text-align:right}
+  .bench{display:grid; grid-template-columns:150px 1fr 58px; gap:12px; align-items:center; padding:5px 0; font-size:14px}
+  .bench-track{height:15px; background:var(--line-soft); border-radius:7px; overflow:hidden}
+  .bench-fill{height:100%; border-radius:7px; background:var(--primary)}
+  .bench-fill.mid{background:var(--warn)}
+  .bench-val{font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--muted); text-align:right}
+  ul.tight{margin:6px 0 0; padding-left:18px; font-size:14px; color:var(--ink2)}
+  ul.tight li{margin-bottom:5px}
+  .verdict{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:24px; box-shadow:0 4px 16px -2px rgba(0,0,0,.06)}
+  .verdict h3{font-family:'DM Serif Display',serif; font-size:20px; margin-bottom:8px}
+  .next{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:16px}
+  .next .n{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; transition:transform .2s, box-shadow .2s}
+  .next .n:hover{transform:translateY(-2px); box-shadow:0 8px 20px -6px rgba(0,0,0,.12)}
+  .next .num{font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--primary); font-weight:500}
+  .next .t{font-weight:600; font-size:14.5px; margin:4px 0 6px}
+  .next .d{font-size:13.5px; color:var(--muted); line-height:1.5}
+  footer{margin-top:56px; padding-top:18px; border-top:1px solid var(--line); font-size:13px; color:var(--muted)}
+  footer .mono{font-size:12px}
+  @media (max-width:820px){
+    .grid3,.next{grid-template-columns:1fr}
+    .wrap{padding:34px 16px 60px}
+    h1{font-size:27px}
+    .stack-row{grid-template-columns:1fr; gap:4px}
+    .stack-val{text-align:left}
+    .bench{grid-template-columns:1fr; gap:4px}
+    .bench-val{text-align:left}
+    .kv{grid-template-columns:1fr}
+    .kv dt{border-bottom:none; padding-bottom:0}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>โฟลการทำงานของ agent<br/>เราทำงานยังไง — และมันฉลาดพอไหม</h1>
+    <p class="lede">
+      อ่านมาจากโค้ดจริงฝั่ง Rust (<span class="mono">desktop/src-tauri/src/</span>) ไม่ได้อ่านจากเอกสารอย่างเดียว —
+      ไล่ตั้งแต่คำสั่ง <span class="mono">ask</span> ใน UI ไปจนถึงจุดที่บทเรียนจากรอบนี้ถูกหยิบไปใช้รอบหน้า
+      คำตอบสั้น ๆ: <b>ฉลาดพอในระดับ “ค้น–อ่าน–แก้–พิสูจน์–จำ” แต่ยังไม่ถึงขั้น “ทำงานใหญ่จบเองได้”</b>
+      เพราะยังไม่มีตัววางแผนแยก และไม่มีใครตรวจคำตอบสุดท้าย
+    </p>
+    <p class="meta">
+      แหล่งอ้างอิง · agent/mod.rs · agent/prompt.rs · agent/llm.rs · agent/playbook.rs · agent/evals.rs ·
+      agent/tools.rs · agent/exec.rs · commands.rs · config.rs &nbsp;|&nbsp; เทียบกับ JS: research-agent.js @ 257696d
+    </p>
+  </header>
+
+  <section>
+    <div class="sec-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+      <h2>1 · โฟลหลัก: จากคำพิมพ์หนึ่งบรรทัดถึงคำตอบ</h2>
+    </div>
+    <p class="sec-sub">
+      แกนกลางคือ agent loop เดียวกับเวอร์ชัน JS — โมเดลตัดสินใจเองทั้งหมดว่าจะเรียก tool ไหนบ้าง
+      ระบบไม่ได้ “สั่งขั้นตอน” แบบสคริปต์ แต่ใส่กฎ/บทเรียน/แผนไว้ใน system prompt แล้วปล่อยให้โมเดลวางเอง
+    </p>
+    <div class="diagram">
+      <div class="mermaid">
+flowchart TD
+  U["ผู้ใช้พิมพ์งานในแชท"] --> V{"validate เข้า<br/>บีบอัดงาน (ไม่มีลิมิตความยาว) · model ต้องรองรับ tools<br/>temp 0–2 · maxSteps 4–24 · history ≤ 8 ข้อความ"}
+  V -->|"ผ่าน"| K["เลือก API key<br/>ไฟล์ .openrouter_key ทุก workspace / key รายผู้ใช้"]
+  K --> Q{"แชทนี้กำลังรันอยู่ไหม?<br/>(คิวแยกตามแชท · แชทอื่นไม่ต้องรอ)"}
+  Q -->|"กำลังทำงาน"| QQ["เข้าคิวของแชทนี้ ลึก 1 ชิ้น<br/>ส่ง event queued ให้ UI"]
+  QQ --> P
+  Q -->|"ว่าง"| P["ประกอบ system prompt<br/>base + mode + SPARK + playbook + eval + AGENTS.md + แผนที่อนุมัติ<br/>+ SESSION FOCUS + USER TONE + SKILL CATALOG"]
+  P --> AF["AFFECT (รอบ 10)<br/>ตัดคำหยาบออกจากงาน · ตรวจอารมณ์<br/>เก็บ anchor ของแชท + ข้อความล่าสุด"]
+  AF --> T["ตัดผล tool เก่าให้สั้นลง<br/>เก็บผล 2 ชุดล่าสุดเต็ม ที่เหลือตัดที่ 300 ตัวอักษร"]
+  T --> M["เรียกโมเดลแบบสตรีม (SSE)<br/>retry 4 ครั้ง · 401/403 = fatal ไม่ retry"]
+  M --> D{"โมเดลขอใช้ tool ไหม?"}
+  D -->|"ขอ"| R["รัน tool ทั้งชุดขนานกัน<br/>dedupe cache + checkpoint ก่อนแตะไฟล์<br/>log สด ← tool: ผลย่อ 1 บรรทัด"]
+  R --> T
+  D -->|"ไม่ขอ"| A["FINAL ANSWER → ส่งกลับ UI"]
+  A --> F["finalize: เขียน event log + circuit 1 (reflect) + circuit 3 (eval)"]
+  F -.->|"รอบหน้า: กฎ/เช็กลิสต์ที่ตรงงานถูก inject กลับเข้า prompt"| P
+      </div>
+    </div>
+    <div class="callout">
+      <b>จุดที่คนมักเข้าใจผิด:</b> ระบบนี้ไม่ได้มี “สคริปต์ว่างานนี้ต้องทำอะไร” เลย
+      มันคือ <b>LLM ที่เดินเองทีละ step</b> โดยมี 4 กลไดที่คอยกำกับ:
+      (1) system prompt 10 กฎ + mode rules, (2) งบและความเร็ว (trim + dedupe),
+      (3) checkpoint ย้อนกลับได้, (4) วงจรเรียนรู้ที่ป้อนกลับเข้ารอบถัดไป
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
+      <h2>2 · system prompt ที่ประกอบก่อนทุก run</h2>
+    </div>
+    <p class="sec-sub">ทุกชิ้นถูกสลับเข้าไปใน prompt เดียวกัน (orchestrator เท่านั้น — sub-agent ได้แค่ base prompt) ขนาดคือตัวแปรที่ทำให้ “งานซับซ้อน” แพงเร็วที่สุด</p>
+    <div class="card">
+      <div class="stack">
+        <div class="stack-row">
+          <span class="stack-label">SYSTEM_PROMPT (10 กฎ)</span>
+          <div class="stack-track"><div class="stack-fill soft" style="width:100%"></div></div>
+          <span class="stack-val">~420 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ CODE RULES / PLAN RULES</span>
+          <div class="stack-track"><div class="stack-fill soft" style="width:38%"></div></div>
+          <span class="stack-val">~160 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ SPARK (3 วงจร)</span>
+          <div class="stack-track"><div class="stack-fill soft" style="width:30%"></div></div>
+          <span class="stack-val">~130 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ playbook (≤5 กฎ)</span>
+          <div class="stack-track"><div class="stack-fill" style="width:25%"></div></div>
+          <span class="stack-val">≤400 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ eval hints (≤3 ชุด)</span>
+          <div class="stack-track"><div class="stack-fill" style="width:19%"></div></div>
+          <span class="stack-val">≤300 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ AGENTS.md (กฎผู้ใช้)</span>
+          <div class="stack-track"><div class="stack-fill" style="width:23%"></div></div>
+          <span class="stack-val">~90 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ tool specs (13–17 ตัว)</span>
+          <div class="stack-track"><div class="stack-fill" style="width:70%"></div></div>
+          <span class="stack-val">~600–900 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ SESSION FOCUS (เป้าหมายเดิมของแชท)</span>
+          <div class="stack-track"><div class="stack-fill soft" style="width:12%"></div></div>
+          <span class="stack-val">~60 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ USER TONE (เฉพาะรอบที่ผู้ใช้มีอารมณ์)</span>
+          <div class="stack-track"><div class="stack-fill soft" style="width:9%"></div></div>
+          <span class="stack-val">~50 tok</span>
+        </div>
+        <div class="stack-row">
+          <span class="stack-label">+ SKILL CATALOG (progressive disclosure)</span>
+          <div class="stack-track"><div class="stack-fill soft" style="width:10%"></div></div>
+          <span class="stack-val">~15 tok/skill</span>
+        </div>
+      </div>
+      <p style="margin-top:14px;font-size:13.5px;color:var(--muted)">
+        เครื่องมือถูกคัดตามโหมด: research 13 ตัว · code 15 ตัว · sub-agent ได้เฉพาะชุด research และงบ fetch ต่างกัน (2,600 vs 4,000 ตัวอักษร)<br/>
+        <b>รอบ 10:</b> skill ที่ตรงกับงานเท่านั้นที่ได้ schema เต็ม · ที่เหลืออยู่แค่ในแคตตาล็อก 1 บรรทัด/skill แล้วเรียก <span class="mono">skill_load</span> เพื่อโหลดเต็มใน run เดียวกัน (progressive disclosure)
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 3v6h-6"/></svg>
+      <h2>3 · วงจรการเรียนรู้ 3 วง (สิ่งที่ทำให้รอบถัดไปฉลาดขึ้น)</h2>
+    </div>
+    <p class="sec-sub">ทั้งสามวงจรทำงานหลัง run จบ แล้ว “ยัดผล” กลับเข้ารอบถัดไป — นี่คือส่วนที่ทำให้ระบบเป็น compounding agent จริง ๆ</p>
+    <div class="diagram">
+      <div class="mermaid">
+flowchart LR
+  E["run จบแล้ว"] -->|"มี error"| R1["Reflector<br/>1 LLM call"]
+  R1 -->|"กฎ 1 บรรทัด + tag"| PB["playbook.json<br/>cap 50 · Jaccard ≥ 0.6 = bump"]
+  E -->|"สำเร็จ + ≥3 steps + ใช้ tool"| R2["Eval curator<br/>1 LLM call"]
+  R2 -->|"checklist ≤3 + keywords"| EV["agent_evals.json<br/>cap 20"]
+  E -->|"งานจะกลับมาอีกและไม่มี tool ที่ใช่"| TC["tool_create<br/>เขียน tool แล้วทดสอบรันจริงก่อนลงทะเบียน"]
+  TC -->|"ใช้ได้ทันทีใน run เดียวกัน"| SK["skills/index.json<br/>cap 30"]
+  PB -->|"เลือกกฎที่ตรงงาน + ใช้บ่อย + สด"| INJ["inject ใน system prompt รอบถัดไป"]
+  EV -->|"งานคล้ายกัน + ใช้บ่อย"| INJ
+  SK -->|"ขึ้นทะเบียนเป็น tool"| INJ
+      </div>
+    </div>
+    <div class="grid3" style="margin-top:16px">
+      <div class="card">
+        <h3>Failure → Rule</h3>
+        <p style="font-size:13.5px;color:var(--ink2);margin-top:6px">
+          มี tool error → reflector เขียนกฎ 1 บรรทัด (ไม่เกิน 120 ตัวอักษร) พร้อม tag (web/provider/tools/context/model)
+          กฎที่ซ้ำ (Jaccard ≥ 0.6) จะ bump แทนที่จะเพิ่มใหม่ → ไม่บวม
+        </p>
+      </div>
+      <div class="card">
+        <h3>Need → Tool</h3>
+        <p style="font-size:13.5px;color:var(--ink2);margin-top:6px">
+          ไม่มี tool ที่ใช่ → tool_create เขียน JS ตัวเอง (รับ JSON args จาก argv, พิมพ์ JSON หนึ่งบรรทัด)
+          ต้อง <b>รันทดสอบจริงก่อน</b> ไม่ผ่าน = ไม่ลงทะเบียน และถ้าผ่านจะใช้ได้ทันทีใน run เดียวกัน
+        </p>
+      </div>
+      <div class="card">
+        <h3>Task → Eval</h3>
+        <p style="font-size:13.5px;color:var(--ink2);margin-top:6px">
+          งานสำเร็จ + ใช้ tool + ≥3 steps → curator เขียน checklist ≤3 ขั้น + keywords ของ “ประเภทงาน”
+          งานคล้ายกันรอบหน้าจะได้ checklist นี้ไปก่อนเริ่ม
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="4"/></svg>
+      <h2>4 · “ความฉลาด” ที่มีอยู่จริงในโค้ด</h2>
+    </div>
+    <p class="sec-sub">ไม่ใช่ของเขียนคำโปรย — ทุกข้อคือกลไกที่ implement จริงและมีผลกับพฤติกรรม</p>
+    <div class="card">
+      <dl class="kv">
+        <dt>พิสูจน์ก่อนพูดว่าเสร็จ</dt><dd>CODE RULES: “ห้ามบอกว่า fixed/done โดยไม่มี output จริง” + checkpoint ก่อนแตะไฟล์ทุกครั้ง</dd>
+        <dt>ประหยัด context</dt><dd>เก็บผล tool 2 ชุดล่าสุดเต็ม · ที่เก่าตัดที่ 300 ตัวอักษร · ผล tool ตัดที่ 8,000 · history 8×1,200</dd>
+        <dt>ไม่ทำงานซ้ำ</dt><dd>dedupe cache ต่อ run: tool call เดิม = ใช้ผลเดิม แทนการยิงซ้ำ (โชว์ “↻ cached”)</dd>
+        <dt>รัน tool ขนาน</dt><dd>หลาย tool call ใน step เดียวทำพร้อมกัน (join_all) แล้วค่อยยัดผลกลับ</dd>
+        <dt>แยก error เป็นชนิด</dt><dd>401/403 = fatal พร้อม hint วิธีแก้ · 429/5xx = retry 4 ครั้ง (1s→2s→4s)</dd>
+        <dt>ย้อนกลับได้</dt><dd>checkpoint snapshot → diff แยกสี → restore (เก็บ 30 ก้อนล่าสุด)</dd>
+        <dt>วางแผนก่อนลงมือ</dt><dd>plan mode: research-only → การ์ดแผน 3–8 ขั้น → ผู้ใช้อนุมัติ → ทำตามขั้น + plan_done ทีละขั้น</dd>
+        <dt>เรียนจากผู้ใช้</dt><dd>AGENTS.md ของโปรเจกต์ถูก inject ก่อนเสมอ + memory keys ที่บันทึกไว้</dd>
+        <dt>ไม่รั่วความลับ</dt><dd>scrub sk-or-*** ก่อนเขียน event log / playbook · run_command = Docker sandbox เสมอ</dd>
+        <dt>รู้ขอบเขตตัวเอง</dt><dd>sub-agent ลึกสุด 1 ชั้น · สูงสุด 6 steps · ไม่มี run_command/file_edit</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+      <h2>5 · ช่องว่าง: ตรงไหนที่ยัง “ไม่ฉลาด”</h2>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width:26%">ช่องว่าง</th><th style="width:12%">ระดับ</th><th>รายละเอียดจากโค้ด</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>ไม่มีตัววางแผนแยก</b></td>
+          <td><span class="pill bad">สูง</span></td>
+          <td>ทุกอย่างรวมอยู่ใน system prompt เดียว — โมเดลเดินไปทีละ step ถ้าโจทย์กำกวมจะเดินผิดก่อนจะรู้ตัว แผนมีอยู่แต่ต้องเปิดโหมดเอง (manual)</td>
+        </tr>
+        <tr>
+          <td><b>ไม่มี critic/reviewer pass</b></td>
+          <td><span class="pill bad">สูง</span></td>
+          <td>grep ไม่เจอ <span class="mono">critic / reviewer / self_check</span> ในโค้ดเลย — คำตอบสุดท้ายไม่มีใครตรวจว่าครบไหม มีหลักฐานไหม cite ถูกไหม</td>
+        </tr>
+        <tr>
+          <td><b>reflector เห็นแค่ error</b></td>
+          <td><span class="pill mid">กลาง</span></td>
+          <td>เงื่อนไขเข้า reflect = <span class="mono">!errors.is_empty()</span> → run ที่ “สำเร็จแต่คำตอบไม่ดี” ไม่มีใครสังเกต ไม่มีบทเรียน</td>
+        </tr>
+        <tr>
+          <td><b>eval เก็บแค่งานยาว</b></td>
+          <td><span class="pill mid">กลาง</span></td>
+          <td>เงื่อนไข = ok + ≥3 steps + ใช้ tool → งานสั้น/งานครั้งเดียวไม่มี checklist ไว้ใช้ซ้ำ</td>
+        </tr>
+        <tr>
+          <td><b>verification gate เป็นคำสั่ง ไม่ใช่โค้ด</b></td>
+          <td><span class="pill mid">กลาง</span></td>
+          <td>“ห้ามพูดว่าเสร็จโดยไม่มี output” อยู่ใน prompt — ถ้าโมเดลไม่ทำตาม ระบบไม่มีอะไรกัน (ต่างจาก sandbox ที่บังคับด้วยโค้ด)</td>
+        </tr>
+        <tr>
+          <td><b>เพดาน steps แทนการวางแผน</b></td>
+          <td><span class="pill mid">กลาง</span></td>
+          <td>research 12 / code 24 — งานที่ซับซ้อนกว่านี้จะถูกหยุดกลางทาง (“reached max steps”)</td>
+        </tr>
+        <tr>
+          <td><b>ความจำข้ามเซสชันของ “งาน”</b></td>
+          <td><span class="pill mid">กลาง</span></td>
+          <td>มีแค่ playbook/eval/memory — ไม่มี “งานที่เคยทำ + ผลลัพธ์” ที่เรียกกลับมาใช้ได้โดยตรง</td>
+        </tr>
+        <tr>
+          <td><b>js_eval / tool_create ยังต้องมี Node</b></td>
+          <td><span class="pill mid">กลาง</span></td>
+          <td>ทั้งคู่ spawn <span class="mono">node</span> เป็น subprocess → เครื่องไม่มี Node ใช้ 2 capability นี้ไม่ได้</td>
+        </tr>
+        <tr>
+          <td><b>โมเดล default เป็น reasoning model</b></td>
+          <td><span class="pill bad">สูง</span></td>
+          <td><span class="mono">nvidia/nemotron-3.5-super-vl:free</span> เคยทำให้ <span class="mono">content = null</span> (โทเคนไปกับ reasoning) — ต้องยก <span class="mono">reasoning.effort = none</span> ถึงจะได้คำตอบ</td>
+        </tr>
+        <tr>
+          <td><b>ชุดทดสอบฝั่ง Rust ยังไม่ครบ 1:1</b></td>
+          <td><span class="pill bad">สูง</span></td>
+          <td>JS มี 13 ชุด แต่ที่เขียวอยู่ทดสอบ engine ฝั่ง Node — Rust มี 68 unit + 1 e2e ยังไม่ครอบคลุม auth/member/mock/tier1/tools</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <h2>6 · คำตอบตรง ๆ : มันฉลาดพอไหม</h2>
+    </div>
+    <div class="verdict">
+      <h3>ฉลาดพอในระดับ “ผู้ช่วยที่มีวินัย” ไม่ใช่ “หัวหน้าที่วางแผนเอง”</h3>
+      <p style="font-size:15px;color:var(--ink2)">
+        สิ่งที่มีคือ: เดินเองทีละ step ได้ · ใช้เงินและเวลาแบบมีวินัย · เรียนรู้จาก error จริง · พิสูจน์งานได้ · ไม่รั่วคีย์
+        สิ่งที่ยังไม่มีคือ: ตัววางแผนแยก · ผู้ตรวจคำตอบสุดท้าย · การรู้ว่า “คำตอบนี้ยังไม่ดีพอ” ตอนไม่มี error
+        ผลคือ <b>งานที่มีขอบเขตชัดเจน (ค้นข้อมูล / อ่านโค้ด / แก้แล้วรันพิสูจน์) ทำได้ดี</b>
+        แต่ <b>งานที่กำกวมและใหญ่ จะได้คำตอบที่ “ดูดี” แต่ไม่จำเป็นต้องถูกทาง</b> และจะรู้ตัวช้ามาก
+      </p>
+      <div class="next">
+        <div class="n">
+          <span class="num">01</span>
+          <div class="t">Critic pass</div>
+          <div class="d">หลังได้คำตอบ ให้ LLM อีกตัวตรวจ 3 ข้อ: มีหลักฐานไหม · ตอบครบไหม · cite ถูกไหม — 1 call, ปิดช่องว่างที่แพงที่สุด</div>
+        </div>
+        <div class="n">
+          <span class="num">02</span>
+          <div class="t">Reflect เมื่อคุณภาพแย่</div>
+          <div class="d">เพิ่มเงื่อนไข reflect สำหรับ run ที่ไม่มี error แต่ผู้ใช้ยังไม่พอใจ/แก้ต่อ → เก็บบทเรียนจากความไม่พอใจ</div>
+        </div>
+        <div class="n">
+          <span class="num">03</span>
+          <div class="t">Planner อัตโนมัติ</div>
+          <div class="d">งานยาว/กำกวม ให้โมเดลเขียนแผนก่อนลงมือเอง (ไม่ต้องเปิดโหมดเอง) แล้วค่อยทำตามแผน</div>
+        </div>
+        <div class="n">
+          <span class="num">04</span>
+          <div class="t">เทสต์ Rust 1:1</div>
+          <div class="d">port ชุด JS (auth/member/mock/tier1/tools) เป็น Rust test → ชุดเขียวปัจจุบันทดสอบ Node ไม่ได้ทดสอบ Rust</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <p>อ่านจากโค้ดจริง ณ 16 พ.ย. 2026 · สรุปไว้ใน <span class="mono">docs/rust-port-plan.md</span> §9.14 · ไม่มีการแก้โค้ดในรอบนี้</p>
+  </footer>
+
+</div>
+<script>
+  if (window.mermaid) {
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'base',
+      securityLevel: 'loose',
+      flowchart: { curve: 'basis', useMaxWidth: true, htmlLabels: true },
+      themeVariables: {
+        fontFamily: "'Outfit', sans-serif",
+        fontSize: '13px',
+        primaryColor: '#e8f1ee',
+        primaryTextColor: '#14171e',
+        primaryBorderColor: '#2f6f5e',
+        secondaryColor: '#f7ece0',
+        tertiaryColor: '#ffffff',
+        lineColor: '#8a877f',
+        edgeLabelBackground: '#f7f5f0'
+      }
+    });
+  }
+</script>
+</body>
+</html>

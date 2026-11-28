@@ -92,15 +92,39 @@ pub fn base_specs() -> Vec<Value> {
     ]
 }
 
+/// PROJECT READ TOOLS — ใช้อ่านและสำรวจ workspace ที่เลือกได้ทุกโหมด
+pub fn project_read_specs() -> Vec<Value> {
+    vec![
+        spec(
+            "file_list",
+            "List files and folders in the currently selected project directory. Use this first to understand the project structure and discover exact relative paths before file_read. Hidden/system folders, dependencies, build output, and secrets are omitted. Read-only; never accesses outside the selected project.",
+            json!({
+                "path": { "type": "string", "description": "Optional relative folder to inspect; omit or use . for the project root" },
+                "maxDepth": { "type": "integer", "description": "Optional depth from 1 to 4; defaults to 2" }
+            }),
+            &[],
+        ),
+        spec(
+            "file_grep",
+            "Search text files in the currently selected project directory (regex, case-insensitive by default) for a pattern. Use to find relevant code or configuration; results are relative path:line matches. Secret files, hidden/system folders, dependencies, and build output are skipped. Read-only; never accesses outside the selected project.",
+            json!({
+                "pattern": { "type": "string", "description": "Regular expression to search for" },
+                "include": { "type": "string", "description": "Optional filename glob filter, e.g. *.js" }
+            }),
+            &["pattern"],
+        ),
+    ]
+}
+
 /// tool ของโหมด code (เพิ่มตอน mode == "code")
 pub fn code_specs() -> Vec<Value> {
     vec![
         spec(
             "run_command",
-            "Run a shell command in the project directory using the server process's full OS permissions. Available to admins only; command-pattern blocking is not an OS sandbox. Only use when the user explicitly asks for command execution or code verification. Returns stdout/stderr + exit code.",
+            "Run a compile, test, or development command inside a disposable Docker sandbox for the currently selected project. Only the selected project is mounted; the container has no network by default, a read-only system filesystem, reduced capabilities, and resource/time limits. Available to admins only. Use only when the user asks to run or verify code. Do not use Docker commands or request privileged mode.",
             json!({
                 "command": { "type": "string", "description": "Shell command to run, e.g. `node test-mock.js`" },
-                "timeoutMs": { "type": "number", "description": "Optional timeout in ms, default 15000, max 60000" }
+                "timeoutMs": { "type": "number", "description": "Optional timeout in ms, default 120000, max 600000" }
             }),
             &["command"],
         ),
@@ -114,15 +138,6 @@ pub fn code_specs() -> Vec<Value> {
                 "replace_all": { "type": "boolean", "description": "Replace every occurrence of oldString" }
             }),
             &["path", "oldString", "newString"],
-        ),
-        spec(
-            "file_grep",
-            "Search all text files in the project (regex, case-insensitive by default) for a pattern — use INSTEAD of reading whole files to find where to edit. Returns path:line matches (max 60).",
-            json!({
-                "pattern": { "type": "string", "description": "Regular expression to search for" },
-                "include": { "type": "string", "description": "Optional filename glob filter, e.g. *.js" }
-            }),
-            &["pattern"],
         ),
     ]
 }
@@ -148,7 +163,7 @@ pub fn plan_specs() -> Vec<Value> {
     vec![
         spec(
             "save_plan",
-            "PLAN MODE: record the execution plan after finishing your research. Call exactly once, then end with a short 'plan is ready for approval' message. Do NOT execute anything.",
+            "PLAN / SPEC MODE: save the plan (or the spec) so the user can approve it. Call exactly once with title + steps (3-8), then end with a short 'ready for approval' message. Writing the plan only in your reply does NOT create the approval card — it MUST go through this tool. Do NOT execute anything.",
             json!({
                 "title": { "type": "string", "description": "Short plan title" },
                 "steps": { "type": "array", "items": { "type": "string" }, "description": "Ordered steps (3-8), each concrete and checkable" }
@@ -164,6 +179,16 @@ pub fn plan_specs() -> Vec<Value> {
     ]
 }
 
+/// spec ของ tool skill_load (progressive disclosure — โหลด skill เต็มตอนถูกเรียก)
+pub fn skill_load_spec() -> Value {
+    spec(
+        "skill_load",
+        "Load the full usage of a skill listed in the SKILL CATALOG. Returns its arguments schema and makes it callable as a tool in this same run. Call this BEFORE using a skill you only know by name.",
+        json!({ "name": { "type": "string", "description": "Skill name exactly as listed in the catalog" } }),
+        &["name"],
+    )
+}
+
 /// ตัวเลือกของ get_tools
 #[derive(Debug, Clone, Default)]
 pub struct ToolOptions {
@@ -175,6 +200,8 @@ pub struct ToolOptions {
     pub trusted: bool,
     /// sub-agent ใช้ tool ชุดย่อ (อ่านอย่างเดียว)
     pub subagent: bool,
+    /// มี skill ที่ยังไม่ได้โหลดเต็ม (progressive disclosure) → เปิด tool skill_load
+    pub has_hidden_skills: bool,
 }
 
 /// tool ที่ sub-agent ใช้ไม่ได้ (เหมือน SUBAGENT_EXCLUDE ใน JS)
@@ -183,19 +210,25 @@ const SUBAGENT_EXCLUDE: &[&str] = &[
     "memory_save",
     "memory_recall",
     "file_write",
-    "file_read",
     "js_eval",
 ];
 
+/// tool ที่ "ห้ามใช้" ในรอบวางแผน/สเปก (ยังไม่ได้อนุมัติ) — รอบนี้อ่านอย่างเดียว
+/// (เหมือน PLAN_EXCLUDE ใน JS)
+const PLAN_EXCLUDE: &[&str] = &["file_write", "file_edit", "run_command", "tool_create"];
+
 /// รวม tool ทั้งหมดตามโหมด — เทียบ getTools ใน JS
+///
+/// progressive disclosure: `skills` ที่ส่งเข้ามาคือ "ชุดที่โหลดเต็มแล้ว" (ตรงกับงาน)
+/// — skill ที่เหลืออยู่ในแคตตาล็อก (system prompt) และโหลดเต็มตอนเรียก skill_load
 pub fn get_tools(mode: &str, opts: &ToolOptions, skills: &[SkillEntry]) -> Vec<Value> {
-    let mut out: Vec<Value> = if mode == "code" {
-        let mut v = base_specs();
-        v.extend(code_specs());
-        v
-    } else {
-        base_specs()
-    };
+    // JS: mode === "code" ? [...TOOL_SPECS, ...PROJECT_READ_TOOLS, ...CODE_TOOLS]
+    //           : [...TOOL_SPECS, ...PROJECT_READ_TOOLS]
+    let mut out: Vec<Value> = base_specs();
+    out.extend(project_read_specs());
+    if mode == "code" {
+        out.extend(code_specs());
+    }
 
     if opts.subagent {
         out.retain(|t| {
@@ -218,26 +251,34 @@ pub fn get_tools(mode: &str, opts: &ToolOptions, skills: &[SkillEntry]) -> Vec<V
         return out;
     }
 
-    out.push(tool_create_spec());
+    // โหมดวางแผน / โหมดสเปก (ยังไม่ได้อนุมัติ) = รอบอ่านอย่างเดียว
+    // → ตัด tool ที่ "ลงมือแก้" ออก ไม่ใช่แค่บอกใน prompt (เช่นเคย agent ลงมือแก้ไฟล์ทันที)
+    let planning = opts.save && !opts.done;
+    if planning {
+        out.retain(|t| {
+            let n = t
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            !PLAN_EXCLUDE.contains(&n)
+        });
+    }
+
+    if !planning {
+        out.push(tool_create_spec());
+    }
     if opts.save {
         out.push(plan_specs()[0].clone());
     }
     if opts.done {
         out.push(plan_specs()[1].clone());
     }
+    // progressive disclosure: มี skill ที่ยังไม่โหลด → เปิด skill_load ให้โมเดลเรียก
+    if opts.has_hidden_skills {
+        out.push(skill_load_spec());
+    }
     for s in skills {
-        out.push(json!({
-            "type": "function",
-            "function": {
-                "name": s.name,
-                "description": format!("[custom tool] {}", s.description),
-                "parameters": if s.params.get("type").and_then(|v| v.as_str()) == Some("object") {
-                    s.params.clone()
-                } else {
-                    json!({ "type": "object", "properties": {} })
-                }
-            }
-        }));
+        out.push(crate::agent::skills::skill_spec(s));
     }
     out
 }
@@ -246,6 +287,7 @@ pub fn get_tools(mode: &str, opts: &ToolOptions, skills: &[SkillEntry]) -> Vec<V
 pub fn built_in_names() -> Vec<String> {
     let mut names: Vec<String> = base_specs()
         .iter()
+        .chain(project_read_specs().iter())
         .chain(code_specs().iter())
         .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
         .map(|s| s.to_string())
@@ -317,6 +359,48 @@ mod tests {
     }
 
     #[test]
+    fn planning_round_is_read_only() {
+        // โหมดแผน/สเปก (ยังไม่อนุมัติ) = รอบอ่านอย่างเดียว — ห้ามแก้ไฟล์/รันคำสั่ง
+        let opts = ToolOptions {
+            trusted: true,
+            save: true,
+            done: false,
+            ..Default::default()
+        };
+        let tools = get_tools("code", &opts, &[]);
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        assert!(!names.contains(&"file_write"), "ห้ามเขียนไฟล์ตอนวางแผน");
+        assert!(!names.contains(&"file_edit"), "ห้ามแก้ไฟล์ตอนวางแผน");
+        assert!(!names.contains(&"run_command"), "ห้ามรันคำสั่งตอนวางแผน");
+        assert!(!names.contains(&"tool_create"), "ห้ามสร้าง tool ตอนวางแผน");
+        assert!(names.contains(&"save_plan"), "ต้องมี save_plan เพื่อเสนอแผน");
+        assert!(names.contains(&"file_read"), "ต้องอ่านไฟล์ได้");
+    }
+
+    #[test]
+    fn approved_plan_restores_write_tools() {
+        // แผนผ่านการอนุมัติแล้ว → รอบนี้ลงมือได้จริง
+        let opts = ToolOptions {
+            trusted: true,
+            save: false,
+            done: true,
+            ..Default::default()
+        };
+        let tools = get_tools("code", &opts, &[]);
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        assert!(names.contains(&"file_write"));
+        assert!(names.contains(&"file_edit"));
+        assert!(names.contains(&"run_command"));
+        assert!(names.contains(&"plan_done"));
+    }
+
+    #[test]
     fn subagent_loses_write_tools() {
         let opts = ToolOptions {
             trusted: true,
@@ -340,5 +424,49 @@ mod tests {
         assert!(!valid_tool_name("Thai_tool")); // ขึ้นต้นด้วยตัวใหญ่
         assert!(!valid_tool_name("tool-with-dash"));
         assert!(!valid_tool_name("1tool"));
+    }
+
+    #[test]
+    fn project_read_tools_are_always_available() {
+        for mode in ["research", "code"] {
+            let opts = ToolOptions {
+                trusted: true,
+                ..Default::default()
+            };
+            let tools = get_tools(mode, &opts, &[]);
+            let names: Vec<&str> = tools
+                .iter()
+                .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+                .collect();
+            assert!(names.contains(&"file_list"), "{mode} missing file_list");
+            assert!(names.contains(&"file_grep"), "{mode} missing file_grep");
+        }
+    }
+
+    #[test]
+    fn subagent_keeps_file_read_but_loses_write_tools() {
+        let opts = ToolOptions {
+            trusted: true,
+            subagent: true,
+            ..Default::default()
+        };
+        let tools = get_tools("research", &opts, &[]);
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        assert!(!names.contains(&"file_write"));
+        assert!(!names.contains(&"memory_save"));
+        assert!(!names.contains(&"js_eval"));
+        // JS รุ่นล่าสุด: file_read ยังใช้ได้ (ไม่อยู่ใน SUBAGENT_EXCLUDE)
+        assert!(names.contains(&"file_read"));
+        assert!(names.contains(&"file_list"));
+    }
+
+    #[test]
+    fn file_list_and_file_grep_are_builtin_names() {
+        let names = built_in_names();
+        assert!(names.iter().any(|n| n == "file_list"));
+        assert!(names.iter().any(|n| n == "file_grep"));
     }
 }

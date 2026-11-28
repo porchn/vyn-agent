@@ -19,14 +19,41 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // ---------------------------------------------------------------------
 // ค่าคงที่ (เทียบ JS)
 // ---------------------------------------------------------------------
-const TEXT_EXT_RE: &str =
-    r"(?i)\.(md|txt|json|csv|js|mjs|cjs|ts|jsx|tsx|py|sh|bat|ps1|yml|yaml|html?|css)$";
-const PROTECTED_RE: &str = r"(?i)(openrouter_key|node_modules|\.git|\.agent_memory|agent_playbook\.json|agent-events\.jsonl)";
+/// นามสกุลไฟล์ที่ถือว่าเป็นข้อความ (ตรงกับ TEXT_EXT ใน JS)
+const TEXT_EXT_RE: &str = r"(?i)\.(md|mdx|txt|json|jsonc|csv|tsv|js|mjs|cjs|ts|tsx|jsx|py|sh|bash|bat|ps1|yml|yaml|toml|ini|cfg|properties|html?|css|scss|sass|less|vue|svelte|astro|rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|sql|xml|proto)$";
+
+/// ไฟล์ที่ไม่มีนามสกุลแต่เป็นข้อความ (ตรงกับ TEXT_BASENAMES ใน JS)
+const TEXT_BASENAMES: &[&str] = &[
+    "dockerfile",
+    "makefile",
+    "procfile",
+    "justfile",
+    "gemfile",
+    "rakefile",
+];
+
+/// โฟลเดอร์ที่ข้ามเวลาสำรวจโปรเจกต์ (ตรงกับ PROJECT_SKIP_DIRS ใน JS)
+const PROJECT_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    ".agent_memory",
+    "agent_checkpoints",
+    "agent_workspaces",
+    ".next",
+    ".cache",
+    "coverage",
+    "dist",
+    "build",
+    "target",
+    ".venv",
+];
+
+const PROTECTED_RE: &str = r"(?i)(?:^|[\\/])(?:openrouter_key|node_modules|\.git|\.agent_memory|agent_playbook\.json|agent-events\.jsonl|\.env(?:\.[^\\/]*)?)(?:[\\/]|$)";
 
 static TEXT_EXT: Lazy<Regex> = Lazy::new(|| Regex::new(TEXT_EXT_RE).expect("ext regex"));
 static PROTECTED: Lazy<Regex> = Lazy::new(|| Regex::new(PROTECTED_RE).expect("protected regex"));
@@ -128,8 +155,22 @@ pub fn safe_project_path(rel: &str, root: &Path) -> Result<PathBuf> {
     Ok(abs)
 }
 
-fn is_text_ext(path: &Path) -> bool {
+/// นามสกุลไฟล์ข้อความ (TEXT_EXT เดียวกับ JS) — ใช้ร่วมกับ checkpoint
+pub fn is_text_ext(path: &Path) -> bool {
     TEXT_EXT.is_match(&path.to_string_lossy())
+}
+
+/// ไฟล์ข้อความที่อ่านได้ — รวมชื่อไฟล์พิเศษ (dockerfile, makefile …)
+/// เทียบ isProjectTextFile ใน JS
+fn is_project_text_file(path: &Path) -> bool {
+    if is_text_ext(path) {
+        return true;
+    }
+    let base = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    TEXT_BASENAMES.contains(&base.as_str())
 }
 
 fn arg_str(args: &Value, key: &str) -> String {
@@ -156,6 +197,7 @@ pub async fn run_tool(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String>
         "get_datetime" => Ok(tool_get_datetime()),
         "calculator" => tool_calculator(args),
         "js_eval" => tool_js_eval(args, ctx).await,
+        "file_list" => tool_file_list(args, ctx),
         "file_read" => tool_file_read(args, ctx),
         "file_write" => tool_file_write(args, ctx),
         "run_command" => tool_run_command(args, ctx).await,
@@ -165,6 +207,7 @@ pub async fn run_tool(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String>
         "memory_recall" => tool_memory_recall(args, ctx),
         "save_plan" => tool_save_plan(args, ctx),
         "plan_done" => tool_plan_done(args, ctx),
+        "skill_load" => tool_skill_load(args, ctx),
         "tool_create" => tool_tool_create(args, ctx).await,
         "research_subagent" => Err(AppError::msg(
             "sub-agent ต้องถูกเรียกจาก agent loop (ดู agent::run_subagent)",
@@ -323,15 +366,138 @@ async fn tool_js_eval(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------
-// TOOL: file_read / file_write
+// TOOL: file_list / file_read / file_write
 // ---------------------------------------------------------------------
+
+/// สร้างรายการไฟล์ในโปรเจกต์ (เทียบ toolFileList ใน JS)
+fn tool_file_list(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let raw = arg_str(args, "path");
+    let rel = if raw.trim().is_empty() {
+        ".".to_string()
+    } else {
+        raw
+    };
+    let start = safe_project_path(&rel, &ctx.root)?;
+    let md = std::fs::metadata(&start).map_err(|_| AppError::msg(format!("ไม่พบโฟลเดอร์: {rel}")))?;
+    if !md.is_dir() {
+        return Err(AppError::msg("เลือกได้เฉพาะโฟลเดอร์"));
+    }
+
+    // maxDepth: จำกัด 1..4 ค่าเริ่มต้น 2 (เหมือน JS)
+    let depth_limit = match args.get("maxDepth").and_then(|v| v.as_i64()) {
+        Some(d) => d.clamp(1, 4) as usize,
+        None => 2,
+    };
+    const MAX_ENTRIES: usize = 240;
+
+    let mut entries: Vec<String> = Vec::new();
+    let mut truncated = false;
+
+    fn walk(
+        dir: &Path,
+        root: &Path,
+        depth: usize,
+        depth_limit: usize,
+        entries: &mut Vec<String>,
+        truncated: &mut bool,
+    ) {
+        if *truncated {
+            return;
+        }
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<(String, bool, PathBuf)> = Vec::new();
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let is_dir = ft.is_dir();
+            if is_dir && PROJECT_SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            // โฟลเดอร์ที่ซ่อน (ขึ้นต้นด้วยจุด) ถูกข้าม — และไฟล์ .env ถูกข้ามด้วย
+            // (เทียบ JS: !name.startsWith(".") || (isFile() && name !== ".env"))
+            if name.starts_with('.') && (is_dir || name.eq_ignore_ascii_case(".env")) {
+                continue;
+            }
+            children.push((name, is_dir, entry.path()));
+        }
+        // โฟลเดอร์มาก่อน แล้วชื่อเรียงลำดับ
+        children.sort_by(|a, b| {
+            b.1.cmp(&a.1).then_with(|| {
+                a.0.to_lowercase()
+                    .cmp(&b.0.to_lowercase())
+                    .then_with(|| a.0.cmp(&b.0))
+            })
+        });
+
+        for (_name, is_dir, full) in children {
+            let Ok(rel_path) = full.strip_prefix(root) else {
+                continue;
+            };
+            // ข้ามไฟล์ที่ถูกป้องกัน (ไฟล์ลับ/ไฟล์ระบบ)
+            if safe_project_path(&rel_path.to_string_lossy(), root).is_err() {
+                continue;
+            }
+            let relative = rel_path.to_string_lossy().replace('\\', "/");
+            if is_dir {
+                entries.push(format!("📁 {relative}/"));
+            } else {
+                entries.push(format!("📄 {relative}"));
+            }
+            if entries.len() >= MAX_ENTRIES {
+                *truncated = true;
+                return;
+            }
+            if is_dir && depth < depth_limit {
+                walk(&full, root, depth + 1, depth_limit, entries, truncated);
+                if *truncated {
+                    return;
+                }
+            }
+        }
+    }
+
+    walk(
+        &start,
+        &ctx.root,
+        1,
+        depth_limit,
+        &mut entries,
+        &mut truncated,
+    );
+
+    if entries.is_empty() {
+        let shown = start
+            .strip_prefix(&ctx.root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| ".".to_string());
+        return Ok(format!(
+            "No visible files or folders in {}.",
+            if shown.is_empty() { "." } else { &shown }
+        ));
+    }
+
+    let mut out = format!(
+        "### PROJECT FILES (paths relative to selected project; depth {depth_limit})\n{}",
+        entries.join("\n")
+    );
+    if truncated {
+        out.push_str(
+            "\n…[truncated at 240 entries; narrow path or increase maxDepth only if needed]",
+        );
+    }
+    Ok(out)
+}
+
 fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let rel = arg_str(args, "path");
     let abs = safe_project_path(&rel, &ctx.root)?;
-    if !is_text_ext(&abs) {
-        return Err(AppError::msg(
-            "Only text file extensions are allowed (md/txt/json/csv/js/ts/jsx/html/css/py/sh/bat/ps1/yml)",
-        ));
+    if !is_project_text_file(&abs) {
+        return Err(AppError::msg("ไฟล์ชนิดนี้ไม่รองรับการอ่านแบบข้อความ"));
     }
     if !abs.exists() {
         return Err(AppError::msg(format!("File not found: {rel}")));
@@ -448,8 +614,9 @@ fn tool_file_grep(args: &Value, ctx: &ToolCtx) -> Result<String> {
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy().to_string();
+            // ข้ามโฟลเดอร์ระบบ/dependency/build output + โฟลเดอร์ที่ซ่อน
             !(e.file_type().is_dir()
-                && (name == "node_modules" || name == ".git" || name == "reports"))
+                && (PROJECT_SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.')))
         })
     {
         if hits.len() >= 60 {
@@ -467,10 +634,17 @@ fn tool_file_grep(args: &Value, ctx: &ToolCtx) -> Result<String> {
         if !include.is_empty() && !glob_match(&include, &name) {
             continue;
         }
-        if !is_text_ext(Path::new(&name)) {
+        if !is_project_text_file(Path::new(&name)) {
             continue;
         }
-        if PROTECTED.is_match(&name) {
+        let rel = entry
+            .path()
+            .strip_prefix(&ctx.root)
+            .unwrap_or(entry.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        // ข้ามไฟล์ที่ถูกป้องกัน (ไฟล์ลับ/ไฟล์ระบบ) — เทียบ safeProjectPath ใน JS
+        if safe_project_path(&rel, &ctx.root).is_err() {
             continue;
         }
         let content = match std::fs::read_to_string(entry.path()) {
@@ -479,12 +653,6 @@ fn tool_file_grep(args: &Value, ctx: &ToolCtx) -> Result<String> {
         };
         for (i, line) in content.lines().enumerate() {
             if re.is_match(line) {
-                let rel = entry
-                    .path()
-                    .strip_prefix(&ctx.root)
-                    .unwrap_or(entry.path())
-                    .to_string_lossy()
-                    .replace('\\', "/");
                 hits.push(format!("{rel}:{}: {}", i + 1, truncate(line.trim(), 200)));
                 if hits.len() >= 60 {
                     truncated = true;
@@ -506,103 +674,103 @@ fn tool_file_grep(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 /// glob แบบง่าย: * = ไม่ข้ามจุด, ** = ข้ามได้
+/// เทียบ JS: escape [.+^${}()|[\]\\] แล้วแทน ** → ␀, * → [^.]*, ␀ → .+
 fn glob_match(pattern: &str, name: &str) -> bool {
-    let p = pattern.replace("**", "\u{0}");
-    let re = format!(
-        "^{}$",
-        regex::escape(&p)
-            .replace("\\*", "[^.]*")
-            .replace('\u{0}', ".+")
-    );
-    Regex::new(&format!("(?i){re}"))
+    let mut escaped = String::with_capacity(pattern.len() + 8);
+    for ch in pattern.chars() {
+        if matches!(
+            ch,
+            '.' | '+' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    let body = escaped
+        .replace("**", "\u{2400}")
+        .replace('*', "[^.]*")
+        .replace('\u{2400}', ".+");
+    Regex::new(&format!("(?i)^{body}$"))
         .map(|r| r.is_match(name))
         .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------
-// TOOL: run_command (admin only)
+// TOOL: run_command (admin only) — รันใน Docker sandbox เสมอ
 // ---------------------------------------------------------------------
 async fn tool_run_command(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let cmd = arg_str(args, "command");
     if cmd.trim().is_empty() {
         return Err(AppError::msg("command required"));
     }
+    if cmd.chars().count() > 12_000 {
+        return Err(AppError::msg("command too long (max 12000 chars)"));
+    }
     if DANGER_RE.is_match(&cmd) {
         return Err(AppError::msg("Blocked: potentially destructive command"));
     }
+
+    // timeout: ค่าเริ่มต้น 120000ms · ต่ำสุด 2000 · สูงสุด 600000 (เทียบ JS)
     let timeout_ms = args
         .get("timeoutMs")
         .and_then(|v| v.as_f64())
-        .unwrap_or(15_000.0)
-        .clamp(2_000.0, 60_000.0) as u64;
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(120_000.0)
+        .clamp(2_000.0, 600_000.0) as u64;
 
-    let t0 = Instant::now();
-    let shell_output = shell_exec(&cmd, &ctx.root, Duration::from_millis(timeout_ms)).await;
-    let (code, stdout, stderr) = match shell_output {
-        Ok(v) => v,
-        Err(e) => (1, String::new(), e.to_string()),
+    let outcome = crate::agent::sandbox::run_in_sandbox(
+        &ctx.root,
+        &cmd,
+        Duration::from_millis(timeout_ms),
+        &ctx.signal,
+    )
+    .await?;
+
+    // ยกเลิก / หมดเวลา → คืนข้อความเดียวกับ JS (ไม่ยิง onRun)
+    if outcome.cancelled {
+        return Ok("Error: sandbox command cancelled".to_string());
+    }
+    if outcome.timed_out {
+        return Ok(format!(
+            "Error: sandbox command timed out after {}s",
+            timeout_ms / 1000
+        ));
+    }
+
+    let safe_cmd = scrub_secrets(&cmd);
+    let out = &outcome.stdout;
+    let err = &outcome.stderr;
+    let diagnostic = if crate::agent::sandbox::is_docker_unavailable(err) {
+        "\nDocker Engine ใช้งานไม่ได้สำหรับ server นี้ — ไม่ได้สลับไปรันคำสั่งบน host"
+    } else {
+        ""
     };
-
-    let out = scrub_secrets(&stdout.chars().take(6000).collect::<String>());
-    let err = scrub_secrets(&stderr.chars().take(2000).collect::<String>());
-    let killed = code == -1;
-    let tail = if killed { "…[killed on timeout]" } else { "" };
-
-    let mut result = format!("### RUN: {cmd}\nexit {code}{tail}\n");
+    let mut result = format!(
+        "### SANDBOX RUN ({}, network={}): {safe_cmd}\nexit {}\n",
+        outcome.image, outcome.network, outcome.code
+    );
     if !out.is_empty() {
         result.push_str(&format!("--- stdout ---\n{out}"));
     }
     if !err.is_empty() {
         result.push_str(&format!("--- stderr ---\n{err}"));
     }
+    result.push_str(diagnostic);
 
     if let Some(sink) = &ctx.on_run {
-        let mut text = stdout.clone();
-        if !stderr.trim().is_empty() {
-            text.push_str(&format!("\n[stderr] {}", stderr.trim()));
+        let mut text = out.clone();
+        if !err.trim().is_empty() {
+            text.push_str(&format!("\n[stderr] {}", err.trim()));
         }
         sink(RunResult {
-            cmd: cmd.clone(),
-            code,
-            ms: t0.elapsed().as_millis() as u64,
+            cmd: safe_cmd,
+            code: outcome.code,
+            ms: outcome.ms,
             text: truncate(&text, 2000),
         });
     }
 
     Ok(result.trim().to_string())
-}
-
-/// รันคำสั่งผ่าน shell ของระบบ (เหมือน child_process.exec ของ Node)
-async fn shell_exec(
-    cmd: &str,
-    cwd: &Path,
-    timeout: Duration,
-) -> std::io::Result<(i32, String, String)> {
-    let mut command = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(cmd);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("sh");
-        c.arg("-c").arg(cmd);
-        c
-    };
-    command
-        .current_dir(cwd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let fut = command.output();
-    match tokio::time::timeout(timeout, fut).await {
-        Ok(Ok(out)) => Ok((
-            out.status.code().unwrap_or(0),
-            String::from_utf8_lossy(&out.stdout).to_string(),
-            String::from_utf8_lossy(&out.stderr).to_string(),
-        )),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Ok((-1, String::new(), "killed on timeout".to_string())),
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -725,6 +893,43 @@ fn tool_plan_done(args: &Value, ctx: &ToolCtx) -> Result<String> {
         sink(plan.clone());
     }
     Ok(format!("✓ step {n} marked done: {text}"))
+}
+
+// ---------------------------------------------------------------------
+// TOOL: skill_load (progressive disclosure — โหลด skill เต็มตอนถูกเรียก)
+// ---------------------------------------------------------------------
+fn tool_skill_load(args: &Value, ctx: &ToolCtx) -> Result<String> {
+    let name = arg_str(args, "name").trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::msg("name required"));
+    }
+    let entry = skills::load_skills(&ctx.store)
+        .into_iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| {
+            let all: Vec<String> = skills::load_skills(&ctx.store)
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            AppError::msg(format!(
+                "Unknown skill \"{name}\". Available: {}",
+                if all.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    all.join(", ")
+                }
+            ))
+        })?;
+
+    // โหลด spec เต็มเข้า tool list ของ run นี้ → โมเดลเรียกใช้ได้ทันที (live-spec injection)
+    let spec = skills::skill_spec(&entry);
+    ctx.live_specs.lock().push(spec);
+
+    Ok(format!(
+        "{}\n\nLoaded — you can now call \"{}\" directly in this run.",
+        skills::usage_text(&entry),
+        entry.name
+    ))
 }
 
 // ---------------------------------------------------------------------
@@ -937,5 +1142,45 @@ mod tests {
         assert!(DANGER_RE.is_match("rm -rf /"));
         assert!(DANGER_RE.is_match("format c:"));
         assert!(!DANGER_RE.is_match("node test.js"));
+    }
+
+    #[test]
+    fn text_ext_matches_js_set() {
+        for f in [
+            "a.md", "a.mdx", "a.toml", "a.rs", "a.go", "a.sql", "a.proto", "a.scss", "a.vue",
+        ] {
+            assert!(is_text_ext(Path::new(f)), "{f} should be text");
+        }
+        for f in ["a.exe", "a.png", "a.zip", "a"] {
+            assert!(!is_text_ext(Path::new(f)), "{f} should not be text");
+        }
+    }
+
+    #[test]
+    fn project_text_file_includes_basenames() {
+        assert!(is_project_text_file(Path::new("Dockerfile")));
+        assert!(is_project_text_file(Path::new("makefile")));
+        assert!(is_project_text_file(Path::new("src/Makefile")));
+        assert!(!is_project_text_file(Path::new("a.bin")));
+    }
+
+    #[test]
+    fn protected_paths_are_blocked() {
+        let root = std::env::temp_dir();
+        assert!(safe_project_path(".env", &root).is_err());
+        assert!(safe_project_path("sub/.env.local", &root).is_err());
+        assert!(safe_project_path("node_modules/x.js", &root).is_err());
+        assert!(safe_project_path("reports/ok.md", &root).is_ok());
+        // ชื่อที่มี .env แต่ไม่ใช่ไฟล์ลับจริง → ผ่าน
+        assert!(safe_project_path("environment.md", &root).is_ok());
+    }
+
+    #[test]
+    fn glob_double_star_crosses_directories() {
+        // เทียบ JS: "**/*.js" → ^.+/[^.]*\.js$ (ต้องมี "/" คั่น)
+        assert!(glob_match("**/*.js", "src/a.js"));
+        assert!(!glob_match("**/*.js", "a.js"));
+        assert!(glob_match("*.js", "a.js"));
+        assert!(!glob_match("*.js", "a.txt"));
     }
 }

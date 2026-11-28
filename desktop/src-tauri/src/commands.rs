@@ -5,7 +5,7 @@
 //!                | error | run | plan | queued
 
 use crate::agent::prompt::PlanInjection;
-use crate::agent::{self, tools, AgentEvent, ChatMsg, RunOptions};
+use crate::agent::{self, AgentEvent, ChatMsg, RunOptions};
 use crate::auth;
 use crate::config;
 use crate::error::AppError;
@@ -40,6 +40,53 @@ fn emit_event(app: &AppHandle, ev: AgentEvent, run_id: &str) {
 
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// ตัวท้ายของ key (ไว้โชว์ใน log — ไม่เผย key เต็ม)
+fn tail4(key: &str) -> String {
+    let n = key.chars().count();
+    if n >= 4 {
+        key.chars().skip(n - 4).collect()
+    } else {
+        String::new()
+    }
+}
+
+/// เลือก API key สำหรับการเรียกโมเดล
+/// — สมาชิกที่ import key เอง → ใช้ key ของเขา · ไม่มี session (โหมด local) → key ของเครื่อง
+/// คืน (key, ข้อความบอกที่มา) — ใช้ร่วมกันทั้ง `ask` และ `suggest_title`
+fn pick_api_key(
+    state: &AppState,
+    sid: Option<&str>,
+    ws_dirs: &[PathBuf],
+) -> (Option<String>, String) {
+    let user = state.current_user(sid);
+    let user_key = user
+        .as_ref()
+        .map(|u| u.or_key.trim().to_string())
+        .filter(|k| !k.is_empty());
+    if let Some(k) = user_key {
+        let name = user
+            .as_ref()
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| "ผู้ใช้".to_string());
+        let msg = format!("🔑 ใช้ key ของ {name} (…{})", tail4(&k));
+        return (Some(k), msg);
+    }
+    let machine = config::resolve_key(state.config.read().api_key.as_deref(), ws_dirs);
+    match machine.key.clone() {
+        Some(k) => {
+            let src = machine.source.unwrap_or_default();
+            let src = src.strip_prefix("file:").unwrap_or(&src);
+            let msg = if src.is_empty() {
+                format!("🔑 ใช้ key ของเครื่อง (…{})", tail4(&k))
+            } else {
+                format!("🔑 ใช้ key ของเครื่อง (ที่มา: {src}, …{})", tail4(&k))
+            };
+            (Some(k), msg)
+        }
+        None => (None, "🔑 ไม่พบ API key".to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -94,22 +141,33 @@ pub async fn ask(
     state: State<'_, AppState>,
     task: String,
     model: Option<String>,
+    // โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
+    affect_model: Option<String>,
     temp: Option<f64>,
     max_steps: Option<usize>,
     history: Option<Vec<ChatMsgIn>>,
     mode: Option<String>,
     plan_mode: Option<bool>,
+    // spec mode (Kiro): requirements -> design -> tasks ก่อนลงมือ
+    spec_mode: Option<bool>,
     approved_plan: Option<PlanIn>,
     ws: Option<String>,
+    sid: Option<String>,
+    chat: Option<String>,
+    run_id: Option<String>,
 ) -> Result<String, String> {
     // ---- validate (ไม่รับค่ามั่วจาก client — เหมือน JS) ----
-    let task = task.trim().to_string();
-    if task.is_empty() {
+    let raw_task = task.trim().to_string();
+    if raw_task.is_empty() {
         return Err("Missing task".into());
     }
-    if task.chars().count() > 8000 {
-        return Err("งานยาวเกินไป (สูงสุด 8000 ตัวอักษร)".into());
-    }
+
+    // ---- บีบอัดงาน (ไม่มีลิมิต 8000 อีกต่อไป — รับงานยาวได้เท่าที่ต้องการ) ----
+    // ตัดสิ่งที่ไม่จำเป็นออก (ช่องว่างซ้ำ/บรรทัดว่าง/บรรทัดซ้ำ/บรรทัดยาวผิดปกติ)
+    // และถ้ายาวเกินจริงค่อยตัดหัว+ท้าย พร้อม marker กลาง (โมเดลไม่เข้าใจผิด)
+    let compressed = agent::compress::compress_task(&raw_task);
+    let compress_note = compressed.note();
+    let task = compressed.text;
 
     let mode_n = match mode.as_deref() {
         Some("code") => "code".to_string(),
@@ -119,14 +177,24 @@ pub async fn ask(
     // model ต้องมีอยู่จริงและรองรับ tools
     let mut use_model = config::DEFAULT_MODEL.to_string();
     if let Some(m) = model.as_ref().filter(|m| !m.trim().is_empty()) {
-        let list = fetch_models().await?;
-        let found = list.iter().find(|x| x.id == *m && x.tools);
-        match found {
-            Some(f) => use_model = f.id.clone(),
-            None => {
-                return Err(format!(
-                    "Model \"{m}\" not found or doesn't support tool calling"
-                ))
+        match fetch_models().await {
+            Ok(list) => {
+                let found = list.iter().find(|x| x.id == *m && x.tools);
+                match found {
+                    Some(f) => use_model = f.id.clone(),
+                    None => {
+                        return Err(format!(
+                            "Model \"{m}\" not found or doesn't support tool calling"
+                        ))
+                    }
+                }
+            }
+            Err(e) => {
+                // ดึงรายชื่อโมเดลไม่ได้ (เน็ตมีปัญหา) → ใช้ชื่อที่ผู้ใช้เลือกตามเดิม
+                // ไม่ควรทำให้ทุกแชทล้มเพราะเครื่องดึงรายชื่อโมเดลไม่สำเร็จ
+                // (ถ้าโมเดลไม่มีจริง การเรียก LLM จะรายงาน error ชัดเจนทีหลัง)
+                tracing::warn!(error = %e, "ดึงรายชื่อโมเดลไม่สำเร็จ — ใช้ชื่อโมเดลที่ผู้ใช้เลือก");
+                use_model = m.clone();
             }
         }
     }
@@ -139,23 +207,36 @@ pub async fn ask(
         .map(|s| s.clamp(4, 24))
         .unwrap_or(if mode_n == "code" { 24 } else { 12 });
 
+    // ---- โมเดล "อ่านอารมณ์" (รอบ #11) — ว่าง = ใช้โมเดลหลัก ----
+    // sanitize เท่านั้น (ไม่ต้องยืนยันกับรายชื่อโมเดล — ถ้าไม่มีจริง LLM จะล้มเหลว
+    // → fallback เป็น regex เงียบๆ ไม่ทำให้แอปพัง)
+    let affect_model: Option<String> = affect_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect::<String>());
+
+    // ---- ประวัติแชท: ส่งข้อความ "ดิบ" ให้ agent::affect จัดการเอง ----
+    // ⚠️ เดิมตัด `.rev().take(8)` ที่นี่ → ทิ้ง anchor (เป้าหมายเดิมของแชท) ก่อน
+    //    affect::prepare_session_history จะได้เลือกไว้ → โมเดลเลยไม่รู้ว่ากำลังคุยเรื่องอะไร
+    //    แก้โดยให้ส่งทั้งหมด (ยาวเกิน → ตัดที่ฝั่ง agent ตามงบตัวอักษร)
     let clean_history: Vec<ChatMsg> = history
         .unwrap_or_default()
         .into_iter()
         .filter(|m| (m.role == "user" || m.role == "assistant") && !m.content.is_empty())
-        .rev()
-        .take(8)
         .map(|m| ChatMsg {
             role: m.role,
             content: m.content.chars().take(1200).collect(),
         })
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
         .collect();
 
     // ---- sanitize แผนที่ผ่านการอนุมัติ ----
     let mut plan_tl = plan_mode.unwrap_or(false);
+    let mut spec_tl = spec_mode.unwrap_or(false);
+    // แผนกับสเปกเป็นคนละโหมด (UI ปิดกันให้แล้ว) — ถ้ามาทั้งคู่ให้สเปกได้เปรียบ
+    if spec_tl {
+        plan_tl = false;
+    }
     let mut approved: Option<PlanInjection> = None;
     if let Some(p) = approved_plan {
         let steps: Vec<_> = p
@@ -174,44 +255,150 @@ pub async fn ask(
                 steps,
             });
             plan_tl = false;
+            spec_tl = false;
         }
     }
 
     // ---- เลือก workspace ----
-    let workspaces = ws_mod::load_workspaces(&state.store);
-    let ws_obj = match ws_mod::find_ws(&workspaces, ws.as_deref().unwrap_or("")) {
-        Some(w) => w.clone(),
-        None => return Err("ไม่พบพื้นที่ทำงานนี้".into()),
+    // แชทผูกกับโปรเจกต์ของตัวเอง (เปลี่ยนไม่ได้) — ถ้าไม่ระบุ = โฟลเดอร์เริ่มต้น (แชททั่วไป)
+    let workspaces = ws_mod::all_workspaces(&state.store);
+    let ws_key = ws.as_deref().unwrap_or("").trim();
+    let ws_obj = if ws_key.is_empty() {
+        ws_mod::default_workspace(&state.store)
+    } else {
+        match ws_mod::find_ws(&workspaces, ws_key) {
+            Some(w) => w.clone(),
+            None => return Err("ไม่พบพื้นที่ทำงานนี้".into()),
+        }
     };
 
+    // ---- เลือก API key ----
+    // เหมือน server.js: สมาชิกที่ import key เอง → run ของเขาใช้ key นั้น
+    // ไม่มี session (โหมด local) → ใช้ key ของเครื่อง (ไฟล์ .openrouter_key หลายตำแหน่ง)
+    let sid_ref = sid.as_deref().filter(|s| !s.trim().is_empty());
+    let ws_dir = PathBuf::from(&ws_obj.dir);
+    // ค้นไฟล์ .openrouter_key ในทุก workspace ที่ลงทะเบียน (ไม่ใช่แค่ที่เลือก)
+    let mut ws_dirs: Vec<PathBuf> = workspaces.iter().map(|w| PathBuf::from(&w.dir)).collect();
+    ws_dirs.push(ws_dir.clone());
+    let (api_key, key_source) = pick_api_key(&state, sid_ref, &ws_dirs);
+
+    // id ของ run — ถ้า UI ส่งมาให้ใช้ของ UI (ผูก event กลับแชทได้ทันที ไม่ต้องเดา)
+    // และ id ของแชท (คิว/สัญญาณแยกตามแชท → แชทคนละแชทรันพร้อมกันได้)
+    let run_id = run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(64).collect::<String>())
+        .unwrap_or_else(new_run_id);
+    let chat_id = chat
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+
     let run = QueuedRun {
+        chat: chat_id.clone(),
+        run_id: run_id.clone(),
         task: task.clone(),
         model: Some(use_model.clone()),
+        affect_model: affect_model.clone(),
         temp: use_temp.map(|t| t as f64),
         max_steps: Some(use_steps),
         history: clean_history,
         mode: mode_n,
         plan_mode: plan_tl,
+        spec_mode: spec_tl,
         approved_plan: approved,
         ws: Some(ws_obj.id.clone()),
+        api_key,
+        key_source,
     };
 
-    // ---- คิว (ลึก 1) ----
-    if state.running.load(Ordering::Relaxed) {
-        let mut q = state.queue.lock();
-        if !q.is_empty() {
-            return Err("Agent is busy and the queue is full — try again soon".into());
-        }
-        q.push(run);
-        let app2 = app.clone();
-        tauri::async_runtime::spawn(async move {
-            emit_event(&app2, AgentEvent::Queued, "queue");
-        });
-        return Ok("queued".into());
+    // ---- คิว + จองสิทธิ์รัน (แยกตามแชท) ----
+    let decision = reserve_chat_slot(&state.runs, &chat_id, &run)?;
+
+    // บอกผู้ใช้ว่างานถูกบีบอัดไปเท่าไร (log ไปที่แชทเจ้าของ run)
+    if !compress_note.is_empty() {
+        emit_event(&app, AgentEvent::Log(compress_note), &run_id);
     }
 
-    start_run(app.clone(), state.inner(), run);
-    Ok("started".into())
+    match decision {
+        SlotDecision::Start(signal) => {
+            start_run(app.clone(), state.inner(), run, signal);
+            Ok("started".into())
+        }
+        SlotDecision::Queued => {
+            // เข้าคิวของแชทนี้แล้ว → แจ้ง UI (run_id เดิม → ผูกกลับแชทเดิมได้เลย)
+            emit_event(&app, AgentEvent::Queued, &run_id);
+            Ok("queued".into())
+        }
+    }
+}
+
+/// สร้าง id ของ run (ใช้ตอน UI ไม่ได้ส่งมา)
+fn new_run_id() -> String {
+    format!(
+        "{:x}{}",
+        agent::playbook::now_ms(),
+        (agent::playbook::now_ms() % 36_000_000)
+    )
+}
+
+/// ผลการจองสิทธิ์รันของแชท
+#[derive(Debug)]
+enum SlotDecision {
+    /// เริ่มรันทันที (สิทธิ์ถูกจองไว้แบบ synchronous แล้ว)
+    Start(Arc<AtomicBool>),
+    /// งานถูกดันเข้าคิวของแชทนี้แล้ว
+    Queued,
+}
+
+/// จองสิทธิ์รันของ "แชท" — คิวและสัญญาณแยกตามแชท
+///
+/// - `Start` = เริ่มรันทันที (สิทธิ์ถูกจองไว้แบบ synchronous แล้ว)
+/// - `Queued` = เข้าคิวของแชทนี้ (แชทอื่นไม่เกี่ยว)
+/// - `Err` = คิวของแชทนี้เต็ม (รอได้ 1 งาน)
+///
+/// ตรวจ "กำลังรันไหม" + จองสิทธิ์ + ดันคิว ต้องอยู่ในล็อกเดียวกัน
+/// (ถ้าแยกเป็น 2 ขั้น → คำขอที่ 2 หลุดเข้ามา → รัน 2 run พร้อมกันในแชทเดียว
+///  → signal ถูกทับ → ปุ่ม Stop หยุดได้แค่อันเดียว)
+fn reserve_chat_slot(
+    runs: &parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>>,
+    chat: &str,
+    run: &QueuedRun,
+) -> Result<SlotDecision, String> {
+    let mut map = runs.lock();
+    let slot = map.entry(chat.to_string()).or_default();
+    if slot.signal.is_some() {
+        if !slot.queue.is_empty() {
+            return Err("แชทนี้กำลังทำงานอยู่และคิวเต็ม (รอได้ 1 งาน) — ลองใหม่อีกครั้ง".into());
+        }
+        slot.queue.push(run.clone());
+        Ok(SlotDecision::Queued)
+    } else {
+        let signal = Arc::new(AtomicBool::new(false));
+        slot.signal = Some(signal.clone());
+        Ok(SlotDecision::Start(signal))
+    }
+}
+
+/// ปลดแชทหลัง run จบ + ดึงงานถัดไปของแชทนี้ (ถ้ามี) พร้อมจองสิทธิ์ให้เลย
+fn release_chat_slot(
+    runs: &parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>>,
+    chat: &str,
+) -> (Option<QueuedRun>, Option<Arc<AtomicBool>>) {
+    let mut map = runs.lock();
+    let slot = map.entry(chat.to_string()).or_default();
+    slot.signal = None;
+    match slot.queue.pop() {
+        Some(next) => {
+            let signal = Arc::new(AtomicBool::new(false));
+            slot.signal = Some(signal.clone());
+            (Some(next), Some(signal))
+        }
+        None => (None, None),
+    }
 }
 
 /// ทุกอย่างที่ run ต้องใช้ — เป็น owned ล้วน เพื่อให้ส่งเข้า spawned task ได้ (ต้อง 'static)
@@ -220,48 +407,43 @@ struct RunCtx {
     agent: agent::Agent,
     store: crate::state::Store,
     config: Arc<parking_lot::RwLock<config::Config>>,
-    running: Arc<AtomicBool>,
-    current_run: Arc<parking_lot::Mutex<Option<Arc<AtomicBool>>>>,
-    queue: Arc<parking_lot::Mutex<Vec<QueuedRun>>>,
+    /// สถานะการรันรายแชท (chat id → run ที่กำลังทำ + คิวของแชทนั้น)
+    runs: Arc<parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>>>,
+    /// signal ของ run นี้ (จองไว้ตั้งแต่ตอนรับคำขอ — ปุ่ม Stop ทำงานทันที)
+    signal: Arc<AtomicBool>,
 }
 
-/// เริ่ม run (หรือดึงงานจากคิวมาต่อ)
-fn start_run(app: AppHandle, state: &AppState, run: QueuedRun) {
+/// เริ่ม run (ของแชทที่จองไว้)
+fn start_run(app: AppHandle, state: &AppState, run: QueuedRun, signal: Arc<AtomicBool>) {
     let ctx = RunCtx {
         app: app.clone(),
         agent: state.agent.clone(),
         store: state.store.clone(),
         config: state.config.clone(),
-        running: state.running.clone(),
-        current_run: state.current_run.clone(),
-        queue: state.queue.clone(),
+        runs: state.runs.clone(),
+        signal,
     };
     tauri::async_runtime::spawn(async move {
         run_task(ctx, run).await;
     });
 }
 
-/// ตัวรัน 1 งาน (ถ้ามีงานต่อคิว → รันต่ออัตโนมัติเมื่องานนี้จบ)
+/// ตัวรัน 1 งาน (ของแชทนี้) — ถ้ามีงานต่อคิวของแชทเดียวกัน → รันต่อเมื่องานนี้จบ
 async fn run_task(ctx: RunCtx, run: QueuedRun) {
     let RunCtx {
         app,
         agent,
         store,
         config,
-        running,
-        current_run,
-        queue,
+        runs,
+        signal,
     } = ctx;
 
-    running.store(true, Ordering::Relaxed);
-
-    let run_id = format!(
-        "{:x}{}",
-        agent::playbook::now_ms(),
-        (agent::playbook::now_ms() % 36_000_000)
-    );
-    let signal = Arc::new(AtomicBool::new(false));
-    *current_run.lock() = Some(signal.clone());
+    let run_id = if run.run_id.is_empty() {
+        new_run_id()
+    } else {
+        run.run_id.clone()
+    };
 
     let app_run = app.clone();
     let app_plan = app.clone();
@@ -280,27 +462,37 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         .map(|w| PathBuf::from(&w.dir))
         .unwrap_or_else(|| config.read().data_dir.clone());
 
+    // ---- key ของ run นี้ (รายแชท — ไม่เขียนทับ config กลาง) ----
+    let use_key: Option<String> = match run.api_key.clone().filter(|k| !k.trim().is_empty()) {
+        Some(k) => Some(k),
+        None => {
+            // ไม่มี key ติดมา → หาใหม่ (ครอบคลุมทุกตำแหน่งที่วางไฟล์ได้)
+            let dirs: Vec<PathBuf> = workspaces.iter().map(|w| PathBuf::from(&w.dir)).collect();
+            config::resolve_key(config.read().api_key.as_deref(), &dirs).key
+        }
+    };
+    let key_ready = use_key.is_some();
+
     let opts = RunOptions {
         depth: 0,
-        tools: Some(tools::get_tools(
-            &run.mode,
-            &tools::ToolOptions {
-                trusted,
-                save: run.plan_mode,
-                done: run.approved_plan.is_some(),
-                ..Default::default()
-            },
-            &agent::skills::load_skills(&store),
-        )),
+        // tools: ให้ agent_loop สร้างเอง — progressive disclosure ต้องดู "งาน" ก่อน
+        // ว่า skill ไหนตรงกับงาน (ตรง = โหลดเต็ม · ไม่ตรง = อยู่ในแคตตาล็อก)
+        tools: None,
         max_steps: run.max_steps.unwrap_or(12),
         temp: run.temp.map(|t| t as f32),
         history: run.history,
         mode: run.mode,
         plan_mode: run.plan_mode,
+        spec_mode: run.spec_mode,
         approved_plan: run.approved_plan,
-        root: Some(ws_dir),
+        root: Some(ws_dir.clone()),
         trusted,
         signal: signal.clone(),
+        // model + key ของ run นี้ (รายแชท) — ไม่เขียนทับ config กลาง
+        // เดิมเขียนทับ → ตอนรัน 2 แชทพร้อมกัน แชทหนึ่งไปแย่ง model/key ของอีกแชท
+        model: run.model.clone(),
+        affect_model: run.affect_model.clone(),
+        api_key: use_key.clone(),
         emit: emit.clone(),
         on_run: Some(Arc::new(move |r| {
             emit_event(&app_run, AgentEvent::Run(r), &rid_run);
@@ -311,14 +503,16 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         ..Default::default()
     };
 
-    // ใช้ model ที่เลือก + key ของผู้ใช้ (ถ้ามี) ไม่งั้นใช้ key ของเครื่อง
-    if let Some(m) = &run.model {
-        config.write().model = m.clone();
-    }
-    config.write().api_key = config::load_api_key(None);
-
-    let result = agent::agent_loop(&agent, &run.task, opts).await;
-    config.write().model = config::DEFAULT_MODEL.to_string();
+    let result = if key_ready {
+        emit_event(&app, AgentEvent::Log(run.key_source.clone()), &run_id);
+        agent::agent_loop(&agent, &run.task, opts).await
+    } else {
+        // ไม่มี key เลย → บอกวิธีแก้ (คู่แบบ FatalError ของ JS) แทน error ดิบ 401
+        Err(AppError::msg(config::missing_key_hint(
+            &config.read().data_dir,
+        )))
+    };
+    // ไม่ต้องคืนค่า config กลางอีก — model/key เป็นราย-run (แก้ปัญหาแชทแย่ง model กัน)
 
     match result {
         Ok(answer) => emit_event(&app, AgentEvent::Answer(answer), &run_id),
@@ -329,35 +523,58 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         }
     }
 
-    running.store(false, Ordering::Relaxed);
-    *current_run.lock() = None;
-
-    // งานถัดไปจากคิว (ถ้ามี)
-    let next = queue.lock().pop();
-    if let Some(next) = next {
-        run_task(
+    // ---- ปลดแชทนี้ + ดึงงานถัดไปของแชทนี้ (คิวของแชทอื่นไม่เกี่ยวกัน) ----
+    let (next, next_signal) = release_chat_slot(&runs, &run.chat);
+    if let (Some(next), Some(sig)) = (next, next_signal) {
+        Box::pin(run_task(
             RunCtx {
                 app,
                 agent,
                 store,
                 config,
-                running,
-                current_run,
-                queue,
+                runs,
+                signal: sig,
             },
             next,
-        )
+        ))
         .await;
     }
 }
 
+/// หยุดงานของแชทที่ระบุ (ไม่ระบุ = หยุดทุกแชทที่กำลังรัน — ทางเลือกสำรอง)
 #[tauri::command]
-pub fn stop_run(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(sig) = state.current_run.lock().as_ref() {
-        sig.store(true, Ordering::Relaxed);
-        return Ok(());
+pub fn stop_run(state: State<'_, AppState>, chat: Option<String>) -> Result<(), String> {
+    let mut stopped = false;
+    {
+        let mut map = state.runs.lock();
+        let target = chat.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        match target {
+            Some(c) => {
+                if let Some(slot) = map.get_mut(c) {
+                    if let Some(sig) = slot.signal.as_ref() {
+                        sig.store(true, Ordering::Relaxed);
+                        stopped = true;
+                    }
+                    // งานที่รอคิวของแชทนี้ → ยกเลิกด้วย (ผู้ใช้กดหยุด = ไม่เอาต่อ)
+                    slot.queue.clear();
+                }
+            }
+            None => {
+                for slot in map.values_mut() {
+                    if let Some(sig) = slot.signal.as_ref() {
+                        sig.store(true, Ordering::Relaxed);
+                        stopped = true;
+                    }
+                    slot.queue.clear();
+                }
+            }
+        }
     }
-    Err("ไม่มีงานกำลังรัน".into())
+    if stopped {
+        Ok(())
+    } else {
+        Err("ไม่มีงานกำลังรัน".into())
+    }
 }
 
 // =====================================================================
@@ -481,9 +698,8 @@ pub fn approve_plan(state: State<'_, AppState>) -> Result<Value, String> {
 // =====================================================================
 #[tauri::command]
 pub fn get_workspaces(state: State<'_, AppState>) -> Vec<Workspace> {
-    ws_mod::load_workspaces(&state.store)
+    ws_mod::all_workspaces(&state.store)
 }
-
 #[tauri::command]
 pub fn add_workspace(state: State<'_, AppState>, dir: String) -> Result<Workspace, String> {
     ws_mod::add_workspace(&state.store, &dir, None).map_err(err_msg)
@@ -495,8 +711,13 @@ pub fn remove_workspace(state: State<'_, AppState>, id: String) -> Result<(), St
 }
 
 fn ws_root_dir(state: &AppState, ws: &str) -> Result<PathBuf, String> {
-    let list = ws_mod::load_workspaces(&state.store);
-    let w = ws_mod::find_ws(&list, ws).ok_or_else(|| "ไม่พบพื้นที่ทำงานนี้".to_string())?;
+    let id = ws.trim();
+    // โฟลเดอร์เริ่มต้น (แชททั่วไป) — ไม่ต้องลงทะเบียน
+    if id.is_empty() || id == crate::state::WS_DEFAULT_ID {
+        return Ok(ws_mod::ensure_default_dir(&state.store));
+    }
+    let list = ws_mod::all_workspaces(&state.store);
+    let w = ws_mod::find_ws(&list, id).ok_or_else(|| "ไม่พบพื้นที่ทำงานนี้".to_string())?;
     Ok(PathBuf::from(&w.dir))
 }
 
@@ -515,12 +736,150 @@ pub fn list_tree(state: State<'_, AppState>, ws: String, path: String) -> Result
     }))
 }
 
+/// สร้างโฟลเดอร์ใหม่ **ภายในโปรเจกต์ที่กำลังทำงานอยู่** (ปุ่ม + ในแผงไฟล์)
+/// — ชื่อต้องเป็นชื่อโฟลเดอร์ชั้นเดียว และห้ามหลุดออกนอกโฟลเดอร์โปรเจกต์
+#[tauri::command]
+pub fn create_dir(state: State<'_, AppState>, ws: String, path: String) -> Result<Value, String> {
+    let root = ws_root_dir(&state, &ws)?;
+    let rel = path.trim();
+    ws_mod::validate_rel_path(rel).map_err(err_msg)?;
+    let abs = safe_path_in_root(&root, rel).map_err(err_msg)?;
+    if abs.exists() {
+        return Err(format!("มี \"{rel}\" อยู่แล้ว"));
+    }
+    std::fs::create_dir_all(&abs).map_err(err_msg)?;
+    let shown = abs
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel.to_string());
+    Ok(json!({ "ok": true, "name": shown, "path": rel.replace('\\', "/") }))
+}
+
+/// เปลี่ยนชื่อไฟล์/โฟลเดอร์ (อยู่ภายในโปรเจกต์เท่านั้น)
+#[tauri::command]
+pub fn rename_path(
+    state: State<'_, AppState>,
+    ws: String,
+    path: String,
+    name: String,
+) -> Result<Value, String> {
+    let root = ws_root_dir(&state, &ws)?;
+    let (parent, _old) = split_rel(&path);
+    let new_name = name.trim();
+    ws_mod::validate_new_dir_name(new_name).map_err(err_msg)?;
+    let abs = safe_path_in_root(&root, path.trim()).map_err(err_msg)?;
+    if !abs.exists() {
+        return Err("ไม่พบรายการนี้".into());
+    }
+    let target_rel = join_rel(&parent, new_name);
+    let target = safe_path_in_root(&root, &target_rel).map_err(err_msg)?;
+    if target.exists() {
+        return Err(format!("มี \"{new_name}\" อยู่แล้ว"));
+    }
+    std::fs::rename(&abs, &target).map_err(err_msg)?;
+    Ok(json!({ "ok": true, "name": new_name, "path": target_rel }))
+}
+
+/// ลบไฟล์/โฟลเดอร์ (โฟลเดอร์ลบทั้งก้อน)
+#[tauri::command]
+pub fn delete_path(state: State<'_, AppState>, ws: String, path: String) -> Result<Value, String> {
+    let root = ws_root_dir(&state, &ws)?;
+    let abs = safe_path_in_root(&root, path.trim()).map_err(err_msg)?;
+    if !abs.exists() {
+        return Err("ไม่พบรายการนี้".into());
+    }
+    let md = std::fs::symlink_metadata(&abs).map_err(err_msg)?;
+    if md.file_type().is_symlink() {
+        return Err("ลบไฟล์ลิงก์ไม่ได้".into());
+    }
+    if md.is_dir() {
+        std::fs::remove_dir_all(&abs).map_err(err_msg)?;
+    } else {
+        std::fs::remove_file(&abs).map_err(err_msg)?;
+    }
+    Ok(json!({ "ok": true }))
+}
+
+/// ย้ายไฟล์/โฟลเดอร์เข้าโฟลเดอร์อื่น (ลากย้ายในแผงไฟล์)
+#[tauri::command]
+pub fn move_path(
+    state: State<'_, AppState>,
+    ws: String,
+    path: String,
+    to: String,
+) -> Result<Value, String> {
+    let root = ws_root_dir(&state, &ws)?;
+    let src = safe_path_in_root(&root, path.trim()).map_err(err_msg)?;
+    if !src.exists() {
+        return Err("ไม่พบรายการนี้".into());
+    }
+    let file_name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .ok_or_else(|| "ชื่อรายการไม่ถูกต้อง".to_string())?;
+
+    // ปลายทาง = โฟลเดอร์ ("" = รากโปรเจกต์)
+    let dest_dir = if to.trim().is_empty() {
+        root.clone()
+    } else {
+        safe_path_in_root(&root, to.trim()).map_err(err_msg)?
+    };
+    if !dest_dir.is_dir() {
+        return Err("ปลายทางไม่ใช่โฟลเดอร์".into());
+    }
+    // ย้ายเข้าโฟลเดอร์ตัวเอง/ลูกของตัวเองไม่ได้
+    if src.is_dir() && dest_dir.starts_with(&src) {
+        return Err("ย้ายเข้าโฟลเดอร์ตัวเองไม่ได้".into());
+    }
+    let dest = dest_dir.join(&file_name);
+    if dest.exists() {
+        return Err(format!("ปลายทางมี \"{file_name}\" อยู่แล้ว"));
+    }
+    std::fs::rename(&src, &dest).map_err(err_msg)?;
+    let dest_rel = if to.trim().is_empty() {
+        file_name
+    } else {
+        join_rel(to.trim(), &file_name)
+    };
+    Ok(json!({ "ok": true, "path": dest_rel }))
+}
+
+/// แปลงพาธแบบ "/" เป็น (โฟลเดอร์แม่, ชื่อ) — ใช้ตอน rename/move
+fn split_rel(rel: &str) -> (String, String) {
+    let r = rel.trim().replace('\\', "/");
+    match r.rfind('/') {
+        Some(i) => (r[..i].to_string(), r[i + 1..].to_string()),
+        None => (String::new(), r),
+    }
+}
+
+/// รวมพาธแม่ + ชื่อใหม่เป็นพาธแบบ "/"
+fn join_rel(parent: &str, name: &str) -> String {
+    let p = parent.trim().trim_matches('/');
+    if p.is_empty() {
+        name.to_string()
+    } else {
+        format!("{p}/{name}")
+    }
+}
+
+/// ขีดจำกัดขนาดไฟล์ที่เปิด/บันทึกได้ (ตรงกับ workspace-files.js ในเวอร์ชัน JS)
+const FILE_READ_LIMIT: u64 = 120_000;
+const FILE_WRITE_LIMIT: usize = 40_000;
+
 #[tauri::command]
 pub fn read_file(state: State<'_, AppState>, ws: String, path: String) -> Result<Value, String> {
     let root = ws_root_dir(&state, &ws)?;
     let abs = safe_path_in_root(&root, &path).map_err(err_msg)?;
+    let md = std::fs::metadata(&abs).map_err(|_| "ไม่พบไฟล์นี้".to_string())?;
+    if !md.is_file() {
+        return Err("เลือกได้เฉพาะไฟล์".to_string());
+    }
+    if md.len() > FILE_READ_LIMIT {
+        return Err("ไฟล์ใหญ่เกิน (สูงสุด 120 KB)".to_string());
+    }
     let content = std::fs::read_to_string(&abs).map_err(err_msg)?;
-    Ok(json!({ "content": content }))
+    Ok(json!({ "content": content, "bytes": md.len() }))
 }
 
 #[tauri::command]
@@ -532,6 +891,15 @@ pub fn write_file(
 ) -> Result<Value, String> {
     let root = ws_root_dir(&state, &ws)?;
     let abs = safe_path_in_root(&root, &path).map_err(err_msg)?;
+    if content.len() > FILE_WRITE_LIMIT {
+        return Err("เนื้อหาใหญ่เกิน (สูงสุด 40 KB)".to_string());
+    }
+    if abs.exists() {
+        let md = std::fs::metadata(&abs).map_err(err_msg)?;
+        if !md.is_file() {
+            return Err("เลือกได้เฉพาะไฟล์".to_string());
+        }
+    }
     std::fs::write(&abs, content).map_err(err_msg)?;
     Ok(json!({ "ok": true }))
 }
@@ -672,7 +1040,7 @@ pub fn logout(state: State<'_, AppState>, sid: Option<String>) -> Result<(), Str
 
 #[tauri::command]
 pub fn whoami(state: State<'_, AppState>, sid: Option<String>) -> Value {
-    match state.current_user(sid.as_deref()) {
+    match state.current_user(sid.as_deref().filter(|s| !s.trim().is_empty())) {
         Some(u) => json!({
             "name": u.name, "email": u.email, "role": u.role,
             "hasKey": !u.or_key.is_empty(),
@@ -743,39 +1111,59 @@ pub fn change_password(
     Ok(())
 }
 
+/// บันทึก API key
+/// - ถ้ามีผู้ใช้ล็อกอินอยู่ → เก็บเป็น key รายบุคคล (เหมือน JS v17: `u.orKey`)
+/// - ถ้าไม่มี session (โหมด local/trusted) → เขียนเป็น key ของเครื่องที่ `<data_dir>\.openrouter_key`
 #[tauri::command]
 pub fn set_api_key(
     state: State<'_, AppState>,
     sid: Option<String>,
     or_key: String,
 ) -> Result<(), String> {
-    let Some(sid) = sid else {
-        return Err("ต้องเข้าสู่ระบบก่อน".into());
-    };
-    let Some(user) = state.current_user(Some(&sid)) else {
-        return Err("ต้องเข้าสู่ระบบก่อน".into());
-    };
     let key = or_key.trim().to_string();
     if !key.is_empty() && !key.starts_with("sk-") {
         return Err("รูปแบบ key ไม่ถูกต้อง (ควรขึ้นต้นด้วย sk-)".into());
     }
-    let mut users = state.store.load_users();
-    if let Some(u) = users.iter_mut().find(|u| u.id == user.id) {
-        u.or_key = key;
+
+    // ---- มีผู้ใช้ล็อกอิน → key รายบุคคล ----
+    let sid_ref = sid.as_deref().filter(|s| !s.trim().is_empty());
+    if let Some(user) = state.current_user(sid_ref) {
+        let mut users = state.store.load_users();
+        if let Some(u) = users.iter_mut().find(|u| u.id == user.id) {
+            u.or_key = key;
+        }
+        state.store.save_users(&users).map_err(err_msg)?;
+        return Ok(());
     }
-    state.store.save_users(&users).map_err(err_msg)?;
+
+    // ---- ไม่มี session → key ของเครื่อง (เขียนไฟล์ใน data dir) ----
+    let path = state.config.read().data_dir.join(config::KEY_FILE);
+    if key.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(err_msg)?;
+    }
+    std::fs::write(&path, key.as_bytes()).map_err(err_msg)?;
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_api_key_info(state: State<'_, AppState>, sid: Option<String>) -> Value {
-    let user = state.current_user(sid.as_deref());
-    let server_key = config::load_api_key(None);
+    let user = state.current_user(sid.as_deref().filter(|s| !s.trim().is_empty()));
+    let dirs: Vec<PathBuf> = ws_mod::load_workspaces(&state.store)
+        .iter()
+        .map(|w| PathBuf::from(&w.dir))
+        .collect();
+    let machine = config::resolve_key(state.config.read().api_key.as_deref(), &dirs);
     json!({
         "hasUserKey": user.as_ref().map(|u| !u.or_key.is_empty()).unwrap_or(false),
-        "userKeyTail": user.as_ref().map(|u| if u.or_key.len() >= 4 { u.or_key[u.or_key.len()-4..].to_string() } else { String::new() }).unwrap_or_default(),
-        "hasServerKey": server_key.is_some(),
-        "serverKeyTail": server_key.map(|k| if k.len() >= 4 { k[k.len()-4..].to_string() } else { String::new() }).unwrap_or_default(),
+        "userKeyTail": user.as_ref().map(|u| tail4(&u.or_key)).unwrap_or_default(),
+        "hasServerKey": machine.key.is_some(),
+        "serverKeyTail": machine.key.as_ref().map(|k| tail4(k)).unwrap_or_default(),
+        "keySource": machine.source.unwrap_or_default(),
+        "dataDir": state.config.read().data_dir.to_string_lossy(),
     })
 }
 
@@ -831,6 +1219,133 @@ pub fn remove_user(state: State<'_, AppState>, id: String) -> Result<(), String>
 }
 
 // =====================================================================
+// ตั้งชื่อแชทอัตโนมัติ (AI) — ดูบริบทการคุย + ชื่อโปรเจกต์ แล้วตั้งชื่อสั้น ๆ ให้เข้าใจง่าย
+// =====================================================================
+
+/// system prompt สำหรับตั้งชื่อแชท — บังคับให้ตอบชื่อสั้นเท่านั้น ไม่มีคำอธิบาย
+const TITLE_SYSTEM: &str = "คุณตั้งชื่อแชทให้ผู้ใช้จากบริบทที่คุย \
+และโปรเจกต์ที่กำลังทำงาน \
+กฎ: ตอบเพียงชื่อชั้นเดียว ความยาวไม่เกิน 40 ตัวอักษร ใช้ภาษาเดียวกับที่ผู้ใช้พูด \
+ไม่มีเครื่องหมายคำพูด ไม่มีเลขนำหน้า ไม่มีคำอธิบายเพิ่ม ไม่มีบรรทัดว่าง";
+
+/// เก็บแต่ข้อความชื่อเดียว — ตัดเครื่องหมายคำพูด/บรรทัดว่าง/อักขระท้ายออก
+fn clean_title(raw: &str) -> String {
+    let mut t = raw.trim();
+    // เอาเฉพาะบรรทัดแรกที่มีข้อความ
+    for line in t.lines() {
+        let l = line.trim();
+        if !l.is_empty() {
+            t = l;
+            break;
+        }
+    }
+    let t = t.trim_matches(|c: char| {
+        c == '"'
+            || c == '\''
+            || c == '`'
+            || c == '*'
+            || c == '“'
+            || c == '”'
+            || c == '‘'
+            || c == '’'
+    });
+    let t = t.trim();
+    // ตัดท้ายที่เป็นเครื่องหมายจุลภาค/จุด
+    let t = t.trim_end_matches(['.', ',', ';', ':', '!', '?']).trim();
+    t.chars().take(40).collect::<String>().trim().to_string()
+}
+
+/// ให้ AI ตั้งชื่อแชทจากบริบท (ข้อความแรก + ชื่อโปรเจกต์)
+#[tauri::command]
+pub async fn suggest_title(
+    state: State<'_, AppState>,
+    task: String,
+    context: Option<String>,
+    project: Option<String>,
+    model: Option<String>,
+    sid: Option<String>,
+) -> Result<String, String> {
+    let task = task.trim();
+    if task.is_empty() {
+        return Err("ไม่มีข้อความให้ตั้งชื่อ".into());
+    }
+
+    // key เหมือนการรันปกติ (key ผู้ใช้ → key ของเครื่อง)
+    let ws_dirs: Vec<PathBuf> = ws_mod::all_workspaces(&state.store)
+        .iter()
+        .map(|w| PathBuf::from(&w.dir))
+        .collect();
+    let sid_ref = sid.as_deref().filter(|s| !s.trim().is_empty());
+    let (api_key, _src) = pick_api_key(&state, sid_ref, &ws_dirs);
+    let Some(api_key) = api_key else {
+        return Err("ไม่พบ API key — ตั้งชื่อแชทอัตโนมัติไม่ได้".into());
+    };
+
+    let mut cfg = state.config.read().clone();
+    cfg.api_key = Some(api_key);
+    let m = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| config::DEFAULT_MODEL.to_string());
+    cfg.model = m.clone();
+
+    // รวมบริบทให้โมเดลเข้าใจว่าคุยเรื่องอะไรกับโปรเจกต์ไหน
+    let mut user_msg = String::new();
+    if let Some(p) = project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        user_msg.push_str(&format!("โปรเจกต์: {p}\n"));
+    }
+    user_msg.push_str(&format!("คำขอของผู้ใช้: {}\n", task));
+    if let Some(c) = context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        user_msg.push_str(&format!("บริบทเพิ่มเติม: {}\n", c));
+    }
+
+    let body = json!({
+        "model": m,
+        "messages": [
+            { "role": "system", "content": TITLE_SYSTEM },
+            { "role": "user", "content": user_msg }
+        ],
+        "max_tokens": 120,
+        "temperature": 0.2,
+        // ปิด reasoning ของโมเดล — โมเดลที่ "คิดก่อนตอบ" จะกินโทเคนไปกับ reasoning
+        // แล้วไม่เหลือ content ให้ตั้งชื่อ (เคยได้ content = null ทั้งที่เรียกสำเร็จ)
+        "reasoning": { "effort": "none" },
+    });
+
+    let signal = Arc::new(AtomicBool::new(false));
+    let mut on_retry = |_line: &str| {};
+    let msg = match state
+        .agent
+        .llm
+        .call(&cfg, &body, &signal, &mut on_retry)
+        .await
+    {
+        Ok(m) => m,
+        Err(first) => {
+            // โมเดลบางตัวไม่รับพารามิเตอร์ reasoning → ถอดออกแล้วลองใหม่
+            let mut plain = body.clone();
+            if let Some(o) = plain.as_object_mut() {
+                o.remove("reasoning");
+            }
+            state
+                .agent
+                .llm
+                .call(&cfg, &plain, &signal, &mut on_retry)
+                .await
+                .map_err(|_| err_msg(first))?
+        }
+    };
+
+    let title = clean_title(&msg.content);
+    if title.is_empty() {
+        return Err("โมเดลไม่ได้ตอบชื่อแชท".into());
+    }
+    Ok(title)
+}
+
+// =====================================================================
 // ช่วยเหลือ
 // =====================================================================
 #[tauri::command]
@@ -841,4 +1356,174 @@ pub fn app_info(state: State<'_, AppState>) -> Value {
         "model": state.config.read().model,
         "authOff": config::auth_off(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_title_strips_quotes_and_extra_lines() {
+        assert_eq!(clean_title("\"แก้บั๊ก login\""), "แก้บั๊ก login");
+        assert_eq!(clean_title("  รีเฟรชต้นไม้  "), "รีเฟรชต้นไม้");
+        assert_eq!(clean_title("`ค้นหาไฟล์`"), "ค้นหาไฟล์");
+        // บรรทัดแรกเท่านั้น
+        assert_eq!(clean_title("ชื่อแชท\nคำอธิบายเพิ่ม"), "ชื่อแชท");
+        // ตัดจุดท้าย
+        assert_eq!(clean_title("ทดสอบ API."), "ทดสอบ API");
+        // ตัดความยาว
+        let long = "ก".repeat(80);
+        assert_eq!(clean_title(&long).chars().count(), 40);
+        // ว่างเปล่า
+        assert_eq!(clean_title("   "), "");
+        assert_eq!(clean_title("\"\""), "");
+    }
+
+    #[test]
+    fn split_and_join_rel_roundtrip() {
+        assert_eq!(split_rel("a/b/c"), ("a/b".to_string(), "c".to_string()));
+        assert_eq!(split_rel("c"), (String::new(), "c".to_string()));
+        assert_eq!(split_rel("a\\b"), ("a".to_string(), "b".to_string()));
+        assert_eq!(join_rel("", "x"), "x");
+        assert_eq!(join_rel("a/b", "x"), "a/b/x");
+        assert_eq!(join_rel("a/b/", "x"), "a/b/x");
+    }
+
+    /// race fix: สิทธิ์ "กำลังรัน" ต้องถูกจองแบบ synchronous ตอนรับคำขอ
+    /// ไม่งั้นคำขอที่ 2 หลุดเข้ามา → รัน 2 run พร้อมกันในแชทเดียว
+    #[test]
+    fn reserve_chat_slot_marks_running_synchronously() {
+        let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
+            parking_lot::Mutex::new(std::collections::HashMap::new());
+
+        let sig = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+            .expect("ควรเริ่มรันทันที");
+
+        // จองแล้วต้อง "กำลังรัน" จริงทันที (ไม่ต้องรอ task ที่ spawn เริ่มทำงาน)
+        let guard = runs.lock();
+        let slot = guard.get("chat-a").unwrap();
+        assert!(slot.signal.is_some());
+        assert!(Arc::ptr_eq(slot.signal.as_ref().unwrap(), &sig));
+        assert!(!sig.load(Ordering::Relaxed));
+        assert!(slot.queue.is_empty());
+        drop(guard);
+    }
+
+    #[test]
+    fn second_request_of_same_chat_goes_to_that_chats_queue() {
+        let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
+            parking_lot::Mutex::new(std::collections::HashMap::new());
+
+        let first = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+            .expect("เริ่มรัน");
+        let second = reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap();
+        assert!(
+            matches!(second, SlotDecision::Queued),
+            "งานที่ 2 ของแชทเดียวกันต้องเข้าคิว"
+        );
+
+        // คิวของแชทนี้มี 1 งาน + ยังรันอยู่
+        let guard = runs.lock();
+        let slot = guard.get("chat-a").unwrap();
+        assert_eq!(slot.queue.len(), 1);
+        assert!(Arc::ptr_eq(slot.signal.as_ref().unwrap(), &first));
+        drop(guard);
+
+        // คิวที่ 3 ของแชทเดียวกัน → คิวเต็ม (ลึก 1)
+        assert!(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).is_err());
+    }
+
+    #[test]
+    fn other_chat_is_not_blocked_by_busy_chat() {
+        let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
+            parking_lot::Mutex::new(std::collections::HashMap::new());
+
+        // แชท A กำลังรัน
+        let a = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+            .expect("แชท A เริ่มรัน");
+        // แชท B ต้องเริ่มรันพร้อมกันได้ (ไม่ต้องรอแชท A)
+        let b = signal_of(reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap())
+            .expect("แชท B เริ่มรันพร้อมกัน");
+        assert!(!Arc::ptr_eq(&a, &b));
+
+        // งานที่ 2 ของแชท B → เข้าคิวของแชท B (ไม่กระทบแชท A)
+        assert!(matches!(
+            reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap(),
+            SlotDecision::Queued
+        ));
+        let map = runs.lock();
+        assert_eq!(map.get("chat-a").unwrap().queue.len(), 0);
+        assert_eq!(map.get("chat-b").unwrap().queue.len(), 1);
+    }
+
+    #[test]
+    fn release_picks_next_job_of_same_chat_only() {
+        let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
+            parking_lot::Mutex::new(std::collections::HashMap::new());
+
+        reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap();
+        reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap();
+        reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap();
+
+        // แชท A จบ → ดึงงานถัดไปของแชท A (มี 1 งานรอ)
+        let (next, sig) = release_chat_slot(&runs, "chat-a");
+        assert!(next.is_some());
+        assert!(sig.is_some());
+        assert_eq!(next.unwrap().chat, "chat-a");
+
+        // แชท B ยังรันอยู่ → ไม่มีงานต่อ
+        let (next_b, _) = release_chat_slot(&runs, "chat-b");
+        assert!(next_b.is_none());
+    }
+
+    #[test]
+    fn stop_signal_stops_only_the_targeted_chat() {
+        let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
+            parking_lot::Mutex::new(std::collections::HashMap::new());
+
+        let a = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+            .expect("แชท A เริ่มรัน");
+        let b = signal_of(reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap())
+            .expect("แชท B เริ่มรัน");
+
+        // หยุดเฉพาะแชท A
+        {
+            let mut guard = runs.lock();
+            if let Some(sig) = guard.get_mut("chat-a").unwrap().signal.as_ref() {
+                sig.store(true, Ordering::Relaxed);
+            }
+        }
+
+        assert!(a.load(Ordering::Relaxed), "แชท A ต้องหยุด");
+        assert!(!b.load(Ordering::Relaxed), "แชท B ต้องยังรันอยู่");
+    }
+
+    /// ดึง signal จากผลการจอง (None = เข้าคิว)
+    fn signal_of(d: SlotDecision) -> Option<Arc<AtomicBool>> {
+        match d {
+            SlotDecision::Start(s) => Some(s),
+            SlotDecision::Queued => None,
+        }
+    }
+
+    /// งานจำลองสำหรับทดสอบ registry (ไม่ต้องแตะเครือข่าย)
+    fn dummy_run(chat: &str) -> QueuedRun {
+        QueuedRun {
+            chat: chat.to_string(),
+            run_id: format!("run-{chat}"),
+            task: "งานทดสอบ".into(),
+            model: None,
+            affect_model: None,
+            temp: None,
+            max_steps: None,
+            history: Vec::new(),
+            mode: "research".into(),
+            plan_mode: false,
+            spec_mode: false,
+            approved_plan: None,
+            ws: None,
+            api_key: None,
+            key_source: String::new(),
+        }
+    }
 }
