@@ -37,7 +37,11 @@ $include = @(
   # รอบ 11 — AFFECT ชั้น LLM (โมเดลตัดสินใจอารมณ์/คำขอ) + เอกสารสเปก
   "affect-llm.js",
   "test-affect-llm.js",
-  "docs\superpowers\specs\2026-11-25-affect-llm-design.md"
+  "docs\superpowers\specs\2026-11-25-affect-llm-design.md",
+  # round 12 - agent context awareness (goal/pending + project block + file_read paging + loop guard)
+  "test-tools.js",
+  "docs\superpowers\specs\2026-11-28-agent-context-awareness-design.md",
+  "docs\superpowers\plans\2026-11-28-agent-context-awareness.md"
 )
 
 $stage = Join-Path $env:TEMP "ta-zip-stage"

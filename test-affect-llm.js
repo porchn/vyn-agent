@@ -19,6 +19,9 @@ const {
   CACHE_MAX,
   RECENT_CTX_MSGS,
   RECENT_CTX_CHARS,
+  CTX_HEAD_MSGS,
+  CTX_TAIL_MSGS,
+  CTX_TOTAL_CHARS,
   NEW_MSG_CHARS,
   AFFECT_PROMPT_VERSION,
   parseResponse,
@@ -29,6 +32,7 @@ const {
   cachePut,
   cacheClear,
   buildUserContent,
+  ctxWindow,
   buildBody,
   merge,
 } = require("./affect-llm.js");
@@ -198,13 +202,13 @@ check("buildUserContent ว่างไม่มีประวัติ", () =>
   assert.ok(c.includes("สวัสดี"));
 });
 
-check("buildUserContent ใช้แค่ 3 ข้อความท้าย", () => {
+check("buildUserContent เก็บทั้งหมดเมื่อแชทสั้น (หัว 3 + ท้าย 12 ครอบคลุม)", () => {
   const recent = [];
   for (let i = 0; i < 10; i++) recent.push(["user", "m" + i]);
   const c = buildUserContent("ใหม่", recent);
-  assert.ok(c.includes("m9"));
-  assert.ok(c.includes("m7"));
-  assert.ok(!c.includes("m6"), "ข้อความเก่ากว่า 3 ต้องไม่ถูกส่ง");
+  assert.ok(c.includes("m0"), "ต้องเก็บหัวแชท");
+  assert.ok(c.includes("m9"), "ต้องเก็บท้ายแชท");
+  assert.ok(c.includes("m6"), "แชทสั้นต้องไม่ถูกตัดกลาง");
 });
 
 check("buildBody มี model + system", () => {
@@ -253,6 +257,81 @@ check("merge ไม่มีคำขอ → task = cleaned", () => {
   assert.strictEqual(st.task, before);
 });
 
+console.log("== AFFECT LLM: v2 goal / pending / done (รอบ #12) ==");
+
+check("parse v2 อ่าน goal / pending / done", () => {
+  const got = parseResponse(
+    '{"tone":"frustrated","hasRequest":true,"task":"fix game","goal":"make the game playable","pending":["add game loop"],"done":false}'
+  );
+  assert.ok(got, "ต้อง parse ได้");
+  assert.strictEqual(got.goal, "make the game playable");
+  assert.deepStrictEqual(got.pending, ["add game loop"]);
+  assert.strictEqual(got.done, false);
+});
+
+check("parse v2 field เสริมขาด = default (ไม่ล้ม)", () => {
+  const got = parseResponse('{"tone":"neutral","hasRequest":false,"task":""}');
+  assert.ok(got, "field เสริมขาดต้องยัง parse ได้");
+  assert.strictEqual(got.goal, "");
+  assert.deepStrictEqual(got.pending, []);
+  assert.strictEqual(got.done, false);
+});
+
+check("parse v2 hasRequest ขาด = ล้ม", () => {
+  assert.strictEqual(parseResponse('{"tone":"neutral","task":"x"}'), null);
+});
+
+check("parse v2 loose รับ JSON พิมพ์เบี้ยว", () => {
+  const got = parseResponse(
+    '{"tone":"frustrated","hasRequest":true,"task":"x","goal":"make it work","pending":["step one","step two"],"done":false'
+  );
+  assert.ok(got, "loose parse ต้องได้");
+  assert.strictEqual(got.has_request, true);
+  assert.strictEqual(got.goal, "make it work");
+  assert.strictEqual(got.pending.length, 2);
+});
+
+check("ctx window เก็บหัวแชท + ท้ายแชท", () => {
+  const hist = [];
+  for (let i = 0; i < 40; i++) hist.push(["user", "m" + i]);
+  const c = buildUserContent("new", hist);
+  assert.ok(c.includes("m0"), "ต้องเห็นหัวแชท");
+  assert.ok(c.includes("m39"), "ต้องเห็นท้ายแชท");
+  assert.ok(!c.includes("m20"), "ข้อความกลางไม่ต้องอยู่");
+});
+
+check("ctx window ไม่เกินงบตัวอักษร", () => {
+  const big = "x".repeat(3000);
+  const hist = [];
+  for (let i = 0; i < 20; i++) hist.push(["user", big]);
+  const w = ctxWindow(hist);
+  const total = w.reduce((n, [, c]) => n + [...String(c)].length, 0);
+  assert.ok(total <= CTX_TOTAL_CHARS, "งบเกิน: " + total);
+  assert.ok(w.length > 0);
+});
+
+check("prompt v2 มี goal / pending / done", () => {
+  assert.ok(AFFECT_SYSTEM.includes('"goal"'));
+  assert.ok(AFFECT_SYSTEM.includes('"pending"'));
+  assert.ok(AFFECT_SYSTEM.includes('"done"'));
+  assert.ok(AFFECT_SYSTEM.includes("hasRequest"));
+});
+
+check("merge ยก goal / pending / done ขึ้น userState", () => {
+  const st = analyze("ยังทำงานไม่ได้");
+  merge(st, {
+    tone: TONE.Frustrated,
+    has_request: true,
+    task: "make the game playable",
+    goal: "make the game playable",
+    pending: ["add game loop"],
+    done: false,
+  });
+  assert.strictEqual(st.goal, "make the game playable");
+  assert.strictEqual(st.pending.length, 1);
+  assert.strictEqual(st.done, false);
+});
+
 console.log("== AFFECT LLM: ค่าคงที่ ==");
 
 check("ค่าคงที่ตรงกับสเปก", () => {
@@ -260,9 +339,12 @@ check("ค่าคงที่ตรงกับสเปก", () => {
   assert.strictEqual(AFFECT_MAX_TOKENS, 1000);
   assert.strictEqual(CACHE_MAX, 100);
   assert.strictEqual(RECENT_CTX_MSGS, 3);
-  assert.strictEqual(RECENT_CTX_CHARS, 200);
+  assert.strictEqual(CTX_HEAD_MSGS, 3);
+  assert.strictEqual(CTX_TAIL_MSGS, 12);
+  assert.strictEqual(CTX_TOTAL_CHARS, 6000);
+  assert.strictEqual(RECENT_CTX_CHARS, 400);
   assert.strictEqual(NEW_MSG_CHARS, 1000);
-  assert.strictEqual(AFFECT_PROMPT_VERSION, "v1");
+  assert.strictEqual(AFFECT_PROMPT_VERSION, "v2");
 });
 
 check("prompt มีคำสั่งครบ", () => {

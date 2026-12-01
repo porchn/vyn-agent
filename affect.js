@@ -412,11 +412,23 @@ function analyze(text) {
   const actionable = hasActionableRequest(cleaned);
   const tone = detectTone(original, profanity);
   // task/source: รอบ #11 — LLM จะเติมทับภายหลัง (affect-llm.js) · ตอนนี้ = regex
-  return { tone, profanity, actionable, cleaned, task: cleaned, original, source: "regex" };
+  // goal/pending/done: รอบ #12 — LLM จะเติมทับภายหลัง (affect-llm.js) · ตอนนี้ = ว่าง
+  return {
+    tone,
+    profanity,
+    actionable,
+    cleaned,
+    task: cleaned,
+    original,
+    source: "regex",
+    goal: "",
+    pending: [],
+    done: false,
+  };
 }
 
 // ---------------------------------------------------------------------
-// SESSION FOCUS — เป้าหมายเดิมของแชท + ข้อความล่าสุด
+// SESSION GOAL & PENDING WORK — เป้าหมายของแชท + งานที่ค้าง (รอบ #12)
 // ---------------------------------------------------------------------
 function clip(s, n) {
   const chars = [...String(s ?? "")];
@@ -424,24 +436,33 @@ function clip(s, n) {
   return chars.slice(0, n).join("") + "…";
 }
 
-// สร้างบล็อก SESSION FOCUS → string | null (ไม่มีข้อความผู้ใช้เลย = ไม่ต้อง inject)
-function focusBlock(prepared) {
-  const anchor = prepared.find((m) => m.role === "user");
-  if (!anchor) return null;
-  let lastUser = "";
-  for (let i = prepared.length - 1; i >= 0; i--) {
-    if (prepared[i].role === "user") {
-      lastUser = prepared[i].content;
-      break;
-    }
+// สร้างบล็อก GOAL & PENDING → string | null (ยังไม่มีเป้าหมายชัด = ไม่ต้อง inject)
+// ⚠️ parity: คู่กับ goal_block ใน Rust — ข้อความตรงกันทุกตัวอักษร
+function goalBlock(goal, pending, done, lastUser) {
+  const g = String(goal ?? "").trim();
+  if (!g) return null;
+  const pend = Array.isArray(pending) ? pending : [];
+  let b = "== SESSION GOAL & PENDING WORK ==\n";
+  b += `- Goal: ${clip(g, 300)}\n`;
+  b += `- Status: ${done && pend.length === 0 ? "เสร็จแล้ว" : "ยังไม่เสร็จ"}\n`;
+  if (pend.length === 0) {
+    b += "- Pending: (none)\n";
+  } else {
+    b += "- Pending:\n";
+    for (const p of pend.slice(0, 5)) b += `  ${clip(p, 200)}\n`;
   }
-  let b = "== SESSION FOCUS ==\n";
-  b += `- Original goal of this chat: "${clip(anchor.content, 300)}"\n`;
-  if (lastUser !== anchor.content) {
-    b += `- Most recent thing the user said: "${clip(lastUser, 200)}"\n`;
-  }
-  b += "- Later messages refine that goal; only a clear topic change replaces it. Use this focus to understand short or emotional follow-ups instead of restarting from scratch.";
+  const lu = String(lastUser ?? "").trim();
+  if (lu) b += `- Latest message: ${clip(lu, 200)}\n`;
+  b += "- Continue working on the goal and the pending items above. Do NOT ask the user what you are working on or which project this is. If the goal is already satisfied, say so plainly.";
   return b;
+}
+
+// fallback เมื่อ LLM พัง/ไม่มีเป้าหมาย — หา anchor ที่เป็น "งานจริง"
+// (ข้อความผู้ใช้แรกที่ actionable) · ถ้าไม่มีเลย = ว่าง (ปลอดภัย — ไม่เดา)
+// ⚠️ parity: คู่กับ fallback_goal ใน Rust
+function fallbackGoal(prepared) {
+  const hit = prepared.find((m) => m.role === "user" && analyze(m.content).actionable);
+  return hit ? String(hit.content ?? "") : "";
 }
 
 // ---------------------------------------------------------------------
@@ -449,7 +470,7 @@ function focusBlock(prepared) {
 // ---------------------------------------------------------------------
 // ข้อความที่ส่งแทนงาน เมื่อผู้ใช้บ่นแต่ไม่ได้บอกว่าจะให้ทำอะไร
 const REFRAMED_TASK =
-  "(The user's latest message carried emotion but contained no concrete request. Reply in the SAME language the user used (Thai message -> reply in Thai), in 1-3 short sentences: first acknowledge the emotion naturally and briefly — do not repeat the profanity, do not lecture, do not apologise repeatedly — then ask ONE specific question about what to do next, grounded in the SESSION FOCUS below. Do not call any tools.)";
+  "(The user's latest message carried emotion but contained no concrete request. Reply in the SAME language the user used (Thai message -> reply in Thai), in 1-3 short sentences: first acknowledge the emotion naturally and briefly — do not repeat the profanity, do not lecture, do not apologise repeatedly — then ask ONE specific question about what to do next, grounded in the SESSION GOAL & PENDING WORK block below. Do not call any tools.)";
 
 // กฎใน system prompt เมื่อผู้ใช้มีอารมณ์
 function toneBlock(state) {
@@ -461,7 +482,7 @@ function toneBlock(state) {
   if (state.actionable) {
     b += "- The message DOES contain a concrete request: acknowledge the emotion in ONE short sentence (max ~12 words), then do the work immediately. One acknowledgement only, no repeated apologies.\n";
   } else {
-    b += "- The message contains NO concrete request: reply in 1-3 short sentences — acknowledge briefly, then ask ONE specific question about what to do next, grounded in the SESSION FOCUS below. Do not call tools.\n";
+    b += "- The message contains NO concrete request: reply in 1-3 short sentences — acknowledge briefly, then ask ONE specific question about what to do next, grounded in the SESSION GOAL & PENDING WORK block below. Do not call tools.\n";
   }
   b += "- Whatever the mood, the work itself still matters more than the mood.";
   return b;
@@ -551,7 +572,8 @@ module.exports = {
   detectTone,
   analyze,
   clip,
-  focusBlock,
+  goalBlock,
+  fallbackGoal,
   toneBlock,
   prepareSessionHistory,
   previewToolResult,

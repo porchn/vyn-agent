@@ -27,7 +27,7 @@ use crate::config::Config;
 // ---------------------------------------------------------------------
 
 /// เวอร์ชัน prompt — เปลี่ยน prompt = ต้องล้าง cache (อยู่ใน key)
-pub const AFFECT_PROMPT_VERSION: &str = "v1";
+pub const AFFECT_PROMPT_VERSION: &str = "v2";
 
 /// จำกัดเวลารอ LLM (มิลลิวินาที) — เกินนี้ = fallback เป็น regex ทันที
 /// ⚠️ ค่าเริ่มต้น 30 วิ เพราะโมเดล reasoning (เช่น nemotron) ใช้เวลานาน + กิน token
@@ -42,34 +42,53 @@ pub const AFFECT_MAX_TOKENS: u32 = 1000;
 /// จำนวนรายการ cache ที่เก็บไว้ (LRU)
 pub const CACHE_MAX: usize = 100;
 
+/// กี่ข้อความแรกของแชทที่ส่งให้ LLM (จุดที่ผู้ใช้มักบอกเป้าหมาย)
+pub const CTX_HEAD_MSGS: usize = 3;
+
+/// กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM (จุดที่เห็นว่างานยังไม่เสร็จไหม)
+pub const CTX_TAIL_MSGS: usize = 12;
+
+/// งบตัวอักษรรวมของหน้าต่างประวัติที่ส่งให้ LLM
+pub const CTX_TOTAL_CHARS: usize = 6_000;
+
 /// กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM เข้าใจบริบท
 pub const RECENT_CTX_MSGS: usize = 3;
 
-/// ตัดข้อความประวัติที่ส่งให้ LLM
-pub const RECENT_CTX_CHARS: usize = 200;
+/// ตัดข้อความประวัติที่ส่งให้ LLM (ต่อข้อความ)
+pub const RECENT_CTX_CHARS: usize = 400;
 
 /// ตัดข้อความใหม่ที่ส่งให้ LLM
 pub const NEW_MSG_CHARS: usize = 1000;
 
 /// system prompt — เหมือนกันทุกตัวอักษรกับฝั่ง JS
 pub const AFFECT_SYSTEM: &str = r#"You are the "affect reader" of a coding assistant.
-Read the user's LAST message and classify it.
+Read the user's LAST message, using the chat history for context, and classify it.
 
 Return ONLY one JSON object (no prose, no markdown fence):
-{"tone":"neutral","hasRequest":false,"task":""}
+{"tone":"neutral","hasRequest":false,"task":"","goal":"","pending":[],"done":true}
 
 Fields:
 - "tone": one of neutral | frustrated | angry | confused | urgent | grateful
   — the emotion of the USER, not of you. neutral if the user is calm, polite, or just asking a question.
-- "hasRequest": true only if the message contains something the assistant can DO or ANSWER right now
+- "hasRequest": true if there is something the assistant can DO or ANSWER right now
   (edit/inspect code, run a command, write a file, explain something, answer a question).
-  false if the user is only venting, insulting, greeting, or reporting a problem without asking for anything.
 - "task": the concrete request, in the SAME language as the user, WITHOUT any insult or profanity.
   One short sentence. If "hasRequest" is false, use "".
+- "goal": the objective of this whole chat, in the SAME language as the user, WITHOUT profanity.
+  Look back through the chat history for the objective. If the latest messages report that it is
+  still not working yet, keep the SAME goal — do not invent a new one. Use "" if there is no goal yet.
+- "pending": the concrete things still left to do, as a short list of strings (max 5).
+  Include the goal itself when it is not finished yet. Use [] when everything is done.
+- "done": true only if the goal is fully achieved and nothing is left pending.
 
 Rules:
-- Insults and profanity are NOT requirements and MUST NOT appear in "task".
+- Insults and profanity are NOT requirements and MUST NOT appear in "task", "goal" or "pending".
 - If the message mixes an insult WITH a real request: "hasRequest"=true and "task"=ONLY the request.
+- IMPORTANT: if the chat has a goal and the user says the result is still not working
+  ("ยังทำงานไม่ได้", "ยังไม่ได้", "ยังพัง", "ก็มันเล่นไม่ได้", "ยังไม่เสร็จ") then the goal is NOT done:
+  set "hasRequest"=true, "task"=the goal, "done"=false and "pending"=[the goal].
+  Do NOT set hasRequest=false for such a message.
+- "hasRequest"=false ONLY for greetings, pure venting/insults, or thanks/acknowledgements.
 - Do not invent scope. Do not add politeness, apologies, or explanations."#;
 
 // ---------------------------------------------------------------------
@@ -85,6 +104,12 @@ pub struct Parsed {
     pub has_request: bool,
     /// คำขอที่สกัดมา (ยังไม่ sanitize — ให้ผู้เรียก sanitize เอง)
     pub task: String,
+    /// เป้าหมายของแชท (ว่าง = ยังไม่มีเป้าหมายชัด)
+    pub goal: String,
+    /// งานที่ยังค้างอยู่
+    pub pending: Vec<String>,
+    /// เป้าหมายหลักเสร็จแล้วหรือยัง
+    pub done: bool,
 }
 
 // ---------------------------------------------------------------------
@@ -184,10 +209,42 @@ fn parse_object(json_text: &str) -> Option<Parsed> {
         .trim()
         .to_string();
 
+    // goal — ไม่มี = ว่าง (ข้อมูลเสริม → ไม่ทำให้ทั้งรอบล้ม)
+    let goal = obj
+        .get("goal")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    // pending — ไม่มี = ว่าง
+    let pending: Vec<String> = obj
+        .get("pending")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // done — ไม่มี = false
+    let done = match obj.get("done") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    };
+
     Some(Parsed {
         tone,
         has_request,
         task,
+        goal,
+        pending,
+        done,
     })
 }
 
@@ -207,11 +264,56 @@ fn parse_loose(text: &str) -> Option<Parsed> {
         .unwrap_or_default()
         .trim()
         .to_string();
+    let goal = loose_string(text, "goal")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let pending = loose_array(text, "pending");
+    let done = loose_scalar(text, "done")
+        .map(|d| d.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     Some(Parsed {
         tone,
         has_request,
         task,
+        goal,
+        pending,
+        done,
     })
+}
+
+/// อ่าน array ของ string หลัง `"key":[...]` (loose) — เก็บเฉพาะข้อความใน quote
+fn loose_array(text: &str, key: &str) -> Vec<String> {
+    let Some(rest) = loose_after_key(text, key) else {
+        return Vec::new();
+    };
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix(':') else {
+        return Vec::new();
+    };
+    let rest = rest.trim_start();
+    let Some(open) = rest.find('[') else {
+        return Vec::new();
+    };
+    let rest = &rest[open + 1..];
+    let Some(close) = rest.find(']') else {
+        return Vec::new();
+    };
+    rest[..close]
+        .split(',')
+        .filter_map(|part| {
+            let p = part.trim();
+            let p = p.strip_prefix('"').or_else(|| p.strip_prefix('\''))?;
+            let p = p.strip_suffix('"').or_else(|| p.strip_suffix('\''))?;
+            let p = p.trim();
+            if p.is_empty() {
+                None
+            } else {
+                Some(p.to_string())
+            }
+        })
+        .take(5)
+        .collect()
 }
 
 /// หาตำแหน่งหลัง key (รองรับ quote แบบ " หรือ ') → คืนข้อความที่เหลือ
@@ -324,13 +426,15 @@ fn clip(s: &str, n: usize) -> String {
     format!("{cut}…")
 }
 
-/// เนื้อหาฝั่ง user ของ request: ประวัติท้าย + ข้อความใหม่
-pub fn build_user_content(user_text: &str, recent: &[(String, String)]) -> String {
+/// เนื้อหาฝั่ง user ของ request: หัวแชท + ท้ายแชท + ข้อความใหม่
+/// หัว 3 + ท้าย 12 (รวม ≤ 6,000 ตัวอักษร) — เห็นทั้งจุดเริ่มและจุดล่าสุด
+pub fn build_user_content(user_text: &str, history: &[(String, String)]) -> String {
     let mut s = String::from("RECENT CHAT (may be empty):\n");
-    if recent.is_empty() {
+    let window = ctx_window(history);
+    if window.is_empty() {
         s.push_str("(none)\n");
     } else {
-        for (role, content) in recent.iter().rev().take(RECENT_CTX_MSGS).rev() {
+        for (role, content) in &window {
             s.push_str(&format!("[{}] {}\n", role, clip(content, RECENT_CTX_CHARS)));
         }
     }
@@ -339,13 +443,40 @@ pub fn build_user_content(user_text: &str, recent: &[(String, String)]) -> Strin
     s
 }
 
+/// เลือกข้อความที่ส่งให้ LLM — หัว 3 + ท้าย 12 (รวม ≤ CTX_TOTAL_CHARS)
+pub fn ctx_window(history: &[(String, String)]) -> Vec<(String, String)> {
+    let n = history.len();
+    let head_end = CTX_HEAD_MSGS.min(n);
+    let tail_start = n.saturating_sub(CTX_TAIL_MSGS);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for i in 0..head_end {
+        out.push(history[i].clone());
+    }
+    for i in tail_start..n {
+        if i < head_end {
+            continue;
+        }
+        out.push(history[i].clone());
+    }
+    let mut total = 0usize;
+    out.retain(|(_, c)| {
+        let len = c.chars().count();
+        if total + len > CTX_TOTAL_CHARS && total > 0 {
+            return false;
+        }
+        total += len;
+        true
+    });
+    out
+}
+
 /// สร้าง body สำหรับเรียก LLM
-pub fn build_body(model: &str, user_text: &str, recent: &[(String, String)]) -> Value {
+pub fn build_body(model: &str, user_text: &str, history: &[(String, String)]) -> Value {
     json!({
         "model": model,
         "messages": [
             { "role": "system", "content": AFFECT_SYSTEM },
-            { "role": "user", "content": build_user_content(user_text, recent) }
+            { "role": "user", "content": build_user_content(user_text, history) }
         ],
         "temperature": 0,
         "max_tokens": AFFECT_MAX_TOKENS
@@ -382,10 +513,10 @@ pub async fn analyze(
     cfg: &Config,
     model: &str,
     user_text: &str,
-    recent: &[(String, String)],
+    history: &[(String, String)],
     signal: &Arc<AtomicBool>,
 ) -> Result<Parsed, String> {
-    let key = cache_key(user_text, recent);
+    let key = cache_key(user_text, history);
     if let Some(p) = cache_get(&key) {
         return Ok(p);
     }
@@ -400,7 +531,7 @@ pub async fn analyze(
         return Err("no api key".to_string());
     }
 
-    let body = build_body(model, user_text, recent);
+    let body = build_body(model, user_text, history);
     let wait_ms = timeout_ms();
     let start = std::time::Instant::now();
     let deadline = Duration::from_millis(wait_ms);
@@ -465,6 +596,12 @@ pub fn merge(state: &mut UserState, parsed: &Parsed) {
     } else {
         state.task = state.cleaned.clone();
     }
+    // เป้าหมาย/งานค้างของแชท (รอบ #12) — มาจาก LLM ถ้ามี · goal ว่าง = ยังไม่มีเป้าหมายชัด
+    if !parsed.goal.trim().is_empty() {
+        state.goal = parsed.goal.trim().to_string();
+    }
+    state.pending = parsed.pending.clone();
+    state.done = parsed.done;
     state.source = "llm";
 }
 
@@ -481,6 +618,9 @@ mod tests {
             tone: Tone::Neutral,
             has_request: false,
             task: String::new(),
+            goal: String::new(),
+            pending: Vec::new(),
+            done: false,
         }
     }
 
@@ -609,6 +749,9 @@ mod tests {
                 tone: Tone::Grateful,
                 has_request: true,
                 task: "ทำ".into(),
+                goal: String::new(),
+                pending: Vec::new(),
+                done: false,
             },
         );
         let got = cache_get(&key).expect("cached");
@@ -686,6 +829,9 @@ mod tests {
                 tone: Tone::Frustrated,
                 has_request: true,
                 task: "คำนวณ 7*6".into(),
+                goal: String::new(),
+                pending: Vec::new(),
+                done: false,
             },
         );
         assert_eq!(st.tone, Tone::Frustrated);
@@ -703,6 +849,9 @@ mod tests {
                 tone: Tone::Angry,
                 has_request: true,
                 task: "แก้บั๊ก โหดหมา".into(),
+                goal: String::new(),
+                pending: Vec::new(),
+                done: false,
             },
         );
         assert!(!st.task.contains("โหดหมา"));
@@ -719,9 +868,105 @@ mod tests {
                 tone: Tone::Angry,
                 has_request: false,
                 task: String::new(),
+                goal: String::new(),
+                pending: Vec::new(),
+                done: false,
             },
         );
         assert!(!st.actionable);
         assert_eq!(st.task, before);
+    }
+
+    // ---- v2: goal / pending / done (รอบ #12) ----
+
+    #[test]
+    fn parse_v2_reads_goal_pending_done() {
+        let p = parse_response(
+            r#"{"tone":"frustrated","hasRequest":true,"task":"fix game","goal":"make the game playable","pending":["add game loop"],"done":false}"#,
+        )
+        .expect("parse");
+        assert_eq!(p.tone, Tone::Frustrated);
+        assert!(p.has_request);
+        assert_eq!(p.task, "fix game");
+        assert_eq!(p.goal, "make the game playable");
+        assert_eq!(p.pending, vec!["add game loop".to_string()]);
+        assert!(!p.done);
+    }
+
+    #[test]
+    fn parse_v2_missing_optional_fields_is_ok() {
+        // goal/pending/done ขาด = ข้อมูลเสริม → ไม่ล้ม
+        let p =
+            parse_response(r#"{"tone":"neutral","hasRequest":false,"task":""}"#).expect("parse");
+        assert!(p.goal.is_empty());
+        assert!(p.pending.is_empty());
+        assert!(!p.done);
+    }
+
+    #[test]
+    fn parse_v2_missing_has_request_still_fails() {
+        // hasRequest ขาด = ต้องล้ม (fallback regex)
+        assert!(parse_response(r#"{"tone":"neutral","task":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn parse_v2_loose_handles_broken_json() {
+        let p = parse_response(
+            r#"{"tone":"frustrated","hasRequest":true,"task":"x","goal":"make it work","pending":["step one","step two"],"done":false"#,
+        )
+        .expect("parse");
+        assert!(p.has_request);
+        assert_eq!(p.goal, "make it work");
+        assert_eq!(p.pending.len(), 2);
+    }
+
+    #[test]
+    fn ctx_window_keeps_head_and_tail() {
+        let hist: Vec<(String, String)> = (0..40)
+            .map(|i| ("user".to_string(), format!("m{i}")))
+            .collect();
+        let c = build_user_content("new", &hist);
+        assert!(c.contains("m0"), "must see the head of the chat: {c}");
+        assert!(c.contains("m39"), "must see the tail of the chat: {c}");
+        assert!(!c.contains("m20"), "middle messages should be dropped: {c}");
+    }
+
+    #[test]
+    fn ctx_window_respects_total_budget() {
+        let big = "x".repeat(3000);
+        let hist: Vec<(String, String)> =
+            (0..20).map(|_| ("user".to_string(), big.clone())).collect();
+        let w = ctx_window(&hist);
+        let total: usize = w.iter().map(|(_, c)| c.chars().count()).sum();
+        assert!(total <= CTX_TOTAL_CHARS, "window too big: {total}");
+        assert!(!w.is_empty());
+    }
+
+    #[test]
+    fn prompt_v2_mentions_goal_and_pending() {
+        assert!(AFFECT_SYSTEM.contains("\"goal\""));
+        assert!(AFFECT_SYSTEM.contains("\"pending\""));
+        assert!(AFFECT_SYSTEM.contains("\"done\""));
+        assert!(AFFECT_SYSTEM.contains("hasRequest"));
+        assert_eq!(AFFECT_PROMPT_VERSION, "v2");
+    }
+
+    #[test]
+    fn merge_carries_goal_pending_done() {
+        let mut st = super::super::affect::analyze("ยังทำงานไม่ได้");
+        merge(
+            &mut st,
+            &Parsed {
+                tone: Tone::Frustrated,
+                has_request: true,
+                task: "make the game playable".into(),
+                goal: "make the game playable".into(),
+                pending: vec!["add game loop".into()],
+                done: false,
+            },
+        );
+        assert_eq!(st.goal, "make the game playable");
+        assert_eq!(st.pending.len(), 1);
+        assert!(!st.done);
     }
 }

@@ -146,11 +146,20 @@ const TOOL_SPECS = [
     function: {
       name: "file_read",
       description:
-        "Read a small text file from the currently selected project directory (relative path, max ~20k chars). Use file_list to discover paths first, then file_read. Never guess the project root or use absolute paths.",
+        "Read a text file from the currently selected project directory (relative path). Large files come back page by page: pass \"offset\" (a character position) to continue where the previous read stopped, and use the \"next offset\" hint at the end of the result. Use file_list to discover paths first, then file_read. Never guess the project root or use absolute paths.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "Relative path, e.g. reports/webgpu-2026.md" },
+          offset: {
+            type: "integer",
+            description:
+              "Character offset to start from (default 0). Use the 'next offset' hint from a previous read.",
+          },
+          limit: {
+            type: "integer",
+            description: "How many characters to read (default 20000, max 40000)",
+          },
         },
         required: ["path"],
       },
@@ -454,7 +463,7 @@ const SESSION_FOCUS_RULES = `
 // ---- AFFECT (อารมณ์ + บริบทจริงของแชท) ----
 // ⚠️ parity: คู่กับ desktop/src-tauri/src/agent/affect.rs — ค่า/คำ/ลำดับเหมือนกันทุกจุด
 // โมดูลเดียวกันอยู่ใน affect.js (require มาด้านบน) — ไม่ต้องเขียนซ้ำ
-const { cleanProjectContext, prepareSessionHistory, analyze, focusBlock, toneBlock, REFRAMED_TASK } = affect;
+const { cleanProjectContext, prepareSessionHistory, analyze, goalBlock, fallbackGoal, toneBlock, REFRAMED_TASK } = affect;
 
 // ---------------------------------------------------------------
 // เล็กๆ น้อยๆ: log มีสี + ตัดข้อความยาว + ประมาณ token
@@ -553,6 +562,45 @@ function isProjectTextFile(filePath) {
   return TEXT_EXT.test(filePath) || TEXT_BASENAMES.has(path.basename(filePath).toLowerCase());
 }
 const PROJECT_SKIP_DIRS = new Set([".git", "node_modules", ".agent_memory", "agent_checkpoints", "agent_workspaces", ".next", ".cache", "coverage", "dist", "build", "target", ".venv"]);
+
+// คำเตือนเมื่อโมเดลเรียก tool เดิมกับ path เดิมซ้ำเกิน 3 ครั้งในรอบเดียว
+// (กันวนจนกิน token — รอบ #12: เคยยิง file_read เดิม 20+ ครั้งจนครบ max steps)
+// ⚠️ parity: คู่กับ repeat_warning ใน Rust (ข้อความตรงกันทุกตัวอักษร)
+function repeatWarning(tool, path, count) {
+  if (count < 3 || !path) return "";
+  return `\n[LOOP GUARD] You called ${tool} on "${path}" ${count} times in this run and the result did not change.\n-> Change your approach: use file_grep to find a line number, then file_read with offset, or edit the file directly.`;
+}
+
+// รายการไฟล์/โฟลเดอร์ระดับบนของโปรเจกต์ (สูงสุด 40 รายการ) — ใช้ทำบล็อก == PROJECT ==
+// ⚠️ parity: คู่กับ list_root_entries ใน Rust (ตัวกรองเหมือนกันทุกข้อ)
+function listRootEntries(root) {
+  const MAX = 40;
+  let names = [];
+  try {
+    names = fs.readdirSync(root, { withFileTypes: true })
+      .filter((e) => !e.isSymbolicLink())
+      .filter((e) => !(e.isDirectory() && PROJECT_SKIP_DIRS.has(e.name)))
+      .filter((e) => !e.name.startsWith(".") || (e.isFile() && e.name.toLowerCase() !== ".env"))
+      .map((e) => e.name);
+  } catch {
+    return [];
+  }
+  names = names.slice(0, MAX);
+  names.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  return names;
+}
+
+// สร้างบล็อก PROJECT (ชื่อโปรเจกต์ + โฟลเดอร์ + ไฟล์ระดับบน)
+// ให้โมเดลรู้ว่าตัวเอง "อยู่ที่ไหน" — ไม่งั้นมันจะบอกว่ามองไม่เห็นโปรเจกต์
+// ⚠️ parity: คู่กับ project_block ใน Rust — ข้อความตรงกันทุกตัวอักษร
+function projectBlock(name, dir, files) {
+  let b = "== PROJECT ==\n";
+  b += `- Name: ${name}\n`;
+  b += `- Directory: ${dir}\n`;
+  b += files && files.length ? `- Files at root: ${files.join(", ")}\n` : "- Files at root: (none visible)\n";
+  b += "- Every file tool is relative to this directory. You CAN read and edit these files.\n  Never say you cannot see the project, and never ask the user which project this is — it is written above.";
+  return b;
+}
 function toolFileList({ path: rel = ".", maxDepth }, ctx) {
   const R = rootOf(ctx);
   const start = safeProjectPath(rel, R);
@@ -580,12 +628,28 @@ function toolFileList({ path: rel = ".", maxDepth }, ctx) {
   if (!entries.length) return `No visible files or folders in ${path.relative(R, start) || "."}.`;
   return `### PROJECT FILES (paths relative to selected project; depth ${depthLimit})\n${entries.join("\n")}${truncated ? "\n…[truncated at 240 entries; narrow path or increase maxDepth only if needed]" : ""}`;
 }
-function toolFileRead({ path: rel }, ctx) {
+const FILE_READ_CHARS = 20000;
+const FILE_READ_CHARS_MAX = 40000;
+// ตัดหน้าไฟล์ — ฟังก์ชันบริสุทธิ์ (เทสต์ได้โดยไม่ต้องมีไฟล์จริง)
+function readSlice(text, rel, offset, limit) {
+  const chars = Array.from(text);
+  const total = chars.length;
+  const off = Math.max(0, Number.parseInt(offset, 10) || 0);
+  if (off > total) throw new Error(`offset past end of file (${total} chars)`);
+  const lim = Math.min(Math.max(1, Number.parseInt(limit, 10) || FILE_READ_CHARS), FILE_READ_CHARS_MAX);
+  const end = Math.min(off + lim, total);
+  const body = chars.slice(off, end).join("");
+  let out = `### FILE ${rel} (chars ${off}-${end} of ${total})\n${body}`;
+  out += end < total ? `\n[next offset=${end}; ${total - end} chars left]` : "\n[end of file]";
+  return out;
+}
+
+function toolFileRead({ path: rel, offset, limit }, ctx) {
   const abs = safeProjectPath(rel, rootOf(ctx));
   if (!isProjectTextFile(abs)) throw new Error("ไฟล์ชนิดนี้ไม่รองรับการอ่านแบบข้อความ");
   if (!fs.existsSync(abs)) throw new Error(`File not found: ${rel}`);
   const text = fs.readFileSync(abs, "utf8");
-  return `### FILE ${rel}\n${truncate(text, 20000)}`;
+  return readSlice(text, rel, offset, limit);
 }
 
 function toolFileWrite({ path: rel, content }, ctx) {
@@ -1786,6 +1850,7 @@ async function agentLoopCore(userTask, {
   onLog = null, signal = null, mode = "research",
   planMode = false, specMode = false, approvedPlan = null, onPlan = null,
   root = null, onRun = null, trusted = true, affectModel = null,
+  wsName = null,
 } = {}) {
   // ---- AFFECT: แยกอารมณ์ผู้ใช้ออกจากเนื้อหางาน + เตรียมบริบทแชท ----
   // (orchestrator เท่านั้น — sub-agent ไม่ต้องรู้บริบทของแชท)
@@ -1804,10 +1869,11 @@ async function agentLoopCore(userTask, {
         logLine('💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง "โมเดลตัดอารมณ์" แยกเพื่อความเร็ว');
       }
     }
-    const recent = sessionHistory.slice(-affectLlm.RECENT_CTX_MSGS).map((m) => [m.role, m.content]);
+    // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 12) ทำใน buildUserContent
+    const history = sessionHistory.map((m) => [m.role, m.content]);
     const r = await affectLlm.analyze({
       userText: userTask,
-      recent,
+      history,
       model: useAffectModel,
       baseUrl: CONFIG.baseUrl,
       apiKey: CONFIG.apiKey,
@@ -1819,9 +1885,37 @@ async function agentLoopCore(userTask, {
     } else {
       logLine(`⚠️ affect LLM ไม่สำเร็จ (${r.error}) → ใช้ regex`);
     }
+    // ถ้า LLM ไม่ได้ให้เป้าหมาย → หา anchor ที่ actionable จากประวัติแชท (fallback)
+    if (!String(userState.goal || "").trim()) {
+      userState.goal = fallbackGoal(sessionHistory);
+      if (String(userState.goal || "").trim() && !(userState.pending || []).length) {
+        userState.pending = [userState.goal];
+      }
+    }
   }
 
-  const sessionFocus = depth === 0 ? focusBlock(sessionHistory) : null;
+  // บล็อกเป้าหมาย/งานค้าง — มาจาก AFFECT LLM (อ่านประวัติแชท) ไม่ใช่ "ข้อความผู้ใช้คนแรก"
+  let lastUserMsg = "";
+  for (let i = sessionHistory.length - 1; i >= 0; i--) {
+    if (sessionHistory[i].role === "user") { lastUserMsg = sessionHistory[i].content; break; }
+  }
+  const sessionFocus = depth === 0
+    ? goalBlock(
+        userState ? userState.goal : "",
+        userState ? userState.pending : [],
+        userState ? userState.done : false,
+        lastUserMsg,
+      )
+    : null;
+  // บล็อกโปรเจกต์ — บอกโมเดลว่า "อยู่ที่ไหน" (ไม่งั้นมันจะบอกว่ามองไม่เห็นโปรเจกต์)
+  const projectRoot = root ? path.resolve(root) : PROJECT_ROOT;
+  const projectBlockText = depth === 0
+    ? projectBlock(
+        wsName || path.basename(projectRoot),
+        projectRoot,
+        listRootEntries(projectRoot),
+      )
+    : null;
   const toneBlockText = depth === 0 ? toneBlock(userState) : null;
   // งานที่ส่งให้โมเดล: ตัดคำหยาบแล้ว · ถ้าไม่มีคำขอจริง → reframe ให้โมเดลตอบรับอารมณ์ + ถามกลับ
   const taskText =
@@ -1858,6 +1952,7 @@ async function agentLoopCore(userTask, {
     },
     fetchChars: depth > 0 ? CONFIG.subagentFetchChars : CONFIG.fetchMaxChars,
     cache: new Map(), // dedupe: key = name + args → ผลเดิม ไม่ต้องยิงซ้ำ (ประหยัด token)
+    callCounts: new Map(), // loop guard (รอบ #12): key = name + path → จำนวนครั้งที่เรียก
     tok: 0,
     // Circuit 1 สะสมข้อมูลตลอดรัน: tools ที่ใช้, error ที่โดน (สำหรับ event log + reflector)
     runId: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
@@ -1878,7 +1973,11 @@ async function agentLoopCore(userTask, {
   if (depth === 0) system += SESSION_FOCUS_RULES;
   if (sessionFocus) {
     system += "\n\n" + sessionFocus;
-    ctx.log(C.dim, "🧭 session focus injected (เป้าหมายเดิมของแชท)");
+    ctx.log(C.dim, "🧭 session focus injected (เป้าหมาย + งานค้างของแชท)");
+  }
+  if (projectBlockText) {
+    system += "\n\n" + projectBlockText;
+    ctx.log(C.dim, "📁 project context injected (ชื่อโปรเจกต์ + โฟลเดอร์)");
   }
   if (toneBlockText) {
     system += "\n\n" + toneBlockText;
@@ -2173,12 +2272,19 @@ async function runToolCalls(toolCalls, ctx) {
     try { args = JSON.parse(tc.function.arguments || "{}"); }
     catch { /* โมเดลบางทีเขียน JSON พัง — ให้ error กลับไปเอง */ }
     ctx.log(C.yellow, `  ${ctx.tag}→ ${tc.function.name}(${truncate(JSON.stringify(args), 120)})`);
-    return { tc, args, key: tc.function.name + "::" + JSON.stringify(args) };
+    // ---- loop guard (รอบ #12): นับการเรียก (tool, path) เดิมในรอบนี้ ----
+    // (เคยเกิด: ยิง file_read ไฟล์เดิม 20+ ครั้งด้วย offset ต่างๆ → ครบ max steps + กิน 230k token)
+    const pathForCount = typeof args.path === "string" ? args.path : "";
+    const countKey = tc.function.name + "::" + pathForCount;
+    const count = (ctx.callCounts.get(countKey) || 0) + 1;
+    ctx.callCounts.set(countKey, count);
+    return { tc, args, key: tc.function.name + "::" + JSON.stringify(args), count, pathForCount };
   });
-  return Promise.all(parsed.map(async ({ tc, args, key }) => {
+  return Promise.all(parsed.map(async ({ tc, args, key, count, pathForCount }) => {
     if (ctx.cache.has(key)) {
       ctx.log(C.dim, `  ${ctx.tag}↻ cached (${tc.function.name}) — reused to save cost`);
-      return { id: tc.id, result: ctx.cache.get(key) };
+      const hit = String(ctx.cache.get(key) ?? "");
+      return { id: tc.id, result: hit + repeatWarning(tc.function.name, pathForCount, count) };
     }
     let result;
     try {
@@ -2199,7 +2305,7 @@ async function runToolCalls(toolCalls, ctx) {
     }
     ctx.cache.set(key, result);
     ctx.tools[tc.function.name] = (ctx.tools[tc.function.name] || 0) + 1;
-    return { id: tc.id, result };
+    return { id: tc.id, result: String(result) + repeatWarning(tc.function.name, pathForCount, count) };
   }));
 }
 
@@ -2231,4 +2337,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, loadPlaybookForTask, addRule, loadPlaybook, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, evalSummary, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC };
+module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, evalSummary, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC };

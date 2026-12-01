@@ -71,6 +71,8 @@ pub struct RunOptions {
     pub spec_mode: bool,
     pub approved_plan: Option<PlanInjection>,
     pub root: Option<PathBuf>,
+    /// ชื่อโปรเจกต์ที่แชทนี้ผูกไว้ (ไว้แสดงในบล็อก == PROJECT ==)
+    pub ws_name: Option<String>,
     pub trusted: bool,
     pub signal: Arc<AtomicBool>,
     /// โมเดลของ run นี้ (ถ้าไม่ระบุ → ใช้ของ config กลาง)
@@ -102,6 +104,7 @@ impl Default for RunOptions {
             spec_mode: false,
             approved_plan: None,
             root: None,
+            ws_name: None,
             trusted: true,
             signal: Arc::new(AtomicBool::new(false)),
             model: None,
@@ -203,13 +206,8 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         {
             log("💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง \"โมเดลตัดอารมณ์\" แยกเพื่อความเร็ว".to_string());
         }
-        let recent: Vec<(String, String)> = prepared_history
-            .iter()
-            .rev()
-            .take(affect_llm::RECENT_CTX_MSGS)
-            .rev()
-            .cloned()
-            .collect();
+        // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 12) ทำใน build_user_content
+        let recent: Vec<(String, String)> = prepared_history.clone();
         match affect_llm::analyze(
             &agent.llm,
             &cfg,
@@ -232,10 +230,49 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 log(format!("⚠️ affect LLM ไม่สำเร็จ ({e}) → ใช้ regex"));
             }
         }
+        // ถ้า LLM ไม่ได้ให้เป้าหมาย → หา anchor ที่ actionable จากประวัติแชท (fallback)
+        if user_state.goal.trim().is_empty() {
+            user_state.goal = affect::fallback_goal(&prepared_history);
+            if !user_state.goal.trim().is_empty() && user_state.pending.is_empty() {
+                user_state.pending = vec![user_state.goal.clone()];
+            }
+        }
     }
 
+    // บล็อกเป้าหมาย/งานค้าง — มาจาก AFFECT LLM (อ่านประวัติแชท) ไม่ใช่ "ข้อความผู้ใช้คนแรก"
+    let last_user_msg = prepared_history
+        .iter()
+        .rev()
+        .find(|(role, _)| role == "user")
+        .map(|(_, c)| c.clone())
+        .unwrap_or_default();
     let session_focus = if opts.depth == 0 {
-        affect::focus_block(&prepared_history)
+        affect::goal_block(
+            &user_state.goal,
+            &user_state.pending,
+            user_state.done,
+            &last_user_msg,
+        )
+    } else {
+        None
+    };
+    // บล็อกโปรเจกต์ — บอกโมเดลว่า "อยู่ที่ไหน" (ไม่งั้นมันจะบอกว่ามองไม่เห็นโปรเจกต์)
+    let project_block = if opts.depth == 0 {
+        let root = opts
+            .root
+            .clone()
+            .unwrap_or_else(|| agent.config.read().data_dir.clone());
+        let name = opts.ws_name.clone().unwrap_or_else(|| {
+            root.file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+        let files = exec::list_root_entries(&root);
+        Some(prompt::project_block(
+            &name,
+            &root.to_string_lossy(),
+            &files,
+        ))
     } else {
         None
     };
@@ -300,6 +337,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         &task_text,
         &opts,
         session_focus.as_deref(),
+        project_block.as_deref(),
         tone_block.as_deref(),
         skill_catalog.as_deref(),
     );
@@ -337,6 +375,8 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let mut errors: Vec<String> = Vec::new();
     let mut tools_used: HashMap<String, u32> = HashMap::new();
     let mut cache: HashMap<String, String> = HashMap::new();
+    // loop guard: นับการเรียก (tool, path) เดิมในรอบนี้ — กันโมเดลวนจนกิน token
+    let mut call_counts: HashMap<String, u32> = HashMap::new();
     let mut steps_used = 0u32;
     let outcome: Option<&'static str>;
     let run_id = format!(
@@ -475,6 +515,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 &opts,
                 &msg.tool_calls,
                 &mut cache,
+                &mut call_counts,
                 &mut errors,
                 &mut tools_used,
                 &live_specs,
@@ -605,6 +646,7 @@ fn build_system(
     user_task: &str,
     opts: &RunOptions,
     session_focus: Option<&str>,
+    project_block: Option<&str>,
     tone_block: Option<&str>,
     skill_catalog: Option<&str>,
 ) -> (String, Vec<String>) {
@@ -642,6 +684,7 @@ fn build_system(
         ag.as_deref(),
         &today,
         session_focus,
+        project_block,
         tone_block,
         skill_catalog,
     )
@@ -672,6 +715,8 @@ pub fn preview_tool_result(s: &str, n: usize) -> String {
 struct ToolResult {
     id: String,
     result: String,
+    /// คำเตือน loop guard (แยกจาก result เพื่อไม่ให้ติด cache)
+    warn: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -681,6 +726,7 @@ async fn run_tool_calls(
     opts: &RunOptions,
     tool_calls: &[llm::ToolCall],
     cache: &mut HashMap<String, String>,
+    call_counts: &mut HashMap<String, u32>,
     errors: &mut Vec<String>,
     tools_used: &mut HashMap<String, u32>,
     live_specs: &Arc<parking_lot::Mutex<Vec<Value>>>,
@@ -707,6 +753,18 @@ async fn run_tool_calls(
             tc.function.name,
             exec::truncate(&serde_json::to_string(&args).unwrap_or_default(), 120)
         )));
+
+        // ---- loop guard (รอบ #12): นับการเรียก (tool, path) เดิมในรอบนี้ ----
+        // (เคยเกิด: ยิง file_read ไฟล์เดิม 20+ ครั้งด้วย offset ต่างๆ → ครบ max steps + กิน 230k token)
+        let path_for_count = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let count_key = format!("{}::{}", tc.function.name, path_for_count);
+        let cnt = call_counts.entry(count_key).or_insert(0);
+        *cnt += 1;
+        let count = *cnt;
 
         // dedupe: เคยเรียกเดียวกันใน run นี้ → ใช้ผลเดิม
         let cached = cache.get(&key).cloned();
@@ -775,7 +833,14 @@ async fn run_tool_calls(
                     }
                 }
             };
-            Some(ToolResult { id, result })
+            // ---- loop guard (รอบ #12): เตือนเมื่อเรียก tool+path เดิมซ้ำเกิน 3 ครั้งในรอบนี้ ----
+            // (แยกไว้ ไม่ปนใน cache — cache เก็บผลลัพธ์จริง)
+            let warn = if count >= 3 && !path_for_count.is_empty() {
+                exec::repeat_warning(&name, &path_for_count, count)
+            } else {
+                String::new()
+            };
+            Some(ToolResult { id, result, warn })
         });
     }
 
@@ -802,6 +867,10 @@ async fn run_tool_calls(
         }
         cache.insert(key, r.result.clone());
         *tools_used.entry(tc.function.name.clone()).or_insert(0) += 1;
+        let mut r = r;
+        if !r.warn.is_empty() {
+            r.result.push_str(&r.warn);
+        }
         out.push(r);
     }
     out

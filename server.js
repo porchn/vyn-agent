@@ -350,6 +350,7 @@ async function runTask(parsed, res) {
       approvedPlan,
       // v16 workspace: run นี้ทำงานกับพื้นที่ทำงานที่เลือก (tools ไฟล์/run_command หมายถึงโฟลเดอร์นั้น)
       root: findWs(parsed.ws)?.dir || __dirname,
+      wsName: findWs(parsed.ws)?.name || "",
       onRun: (r) => send("run", r), // ผลการรันจริง (🧪 run panel ใน UI)
       // log ของ agent → ส่งไปหน้าเว็บสด ๆ (ไม่ patch console.log แบบ global —
       // ถ้า patch แล้ว request ที่ถูก abort จะมา restore ทับ patch ของ request ที่วิ่งอยู่)

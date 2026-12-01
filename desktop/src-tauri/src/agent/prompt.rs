@@ -33,6 +33,9 @@ pub const TOOL_RULES: &str = r#"
 - When a recurring need isn't covered by existing tools, build it once with tool_create: standalone JS reading JSON args from process.argv[2], printing exactly ONE JSON object to stdout. Pass small "test_args"; the tool is test-run automatically before registration and rejected if it fails.
 - Custom tools persist in tools/ across runs and show up as extra functions prefixed "[custom tool]". Check your tools list first — never rebuild what already exists."#;
 
+/// ACTIVE PROJECT — โปรเจกต์ที่เลือกไว้ในเซสชันนี้ (ต้องตรงกับฝั่ง JS ทุกตัวอักษร)
+pub const ACTIVE_PROJECT_RULES: &str = "\n\n# Active project workspace\nA project directory is selected for this session and is available through file_list, file_read, and file_grep. Start with file_list to discover its structure; use relative paths for all project tools. Delegated sub-agents have the same project directory. Do not claim it is inaccessible unless a tool returns an access error.";
+
 /// SESSION FOCUS — ความต่อเนื่องของบทสนทนา (เหมือน SESSION_FOCUS_RULES ใน research-agent.js)
 /// ฝั่ง Rust เดิมไม่มีอันนี้เลย → โมเดลจึงไม่รู้ว่ากำลังคุยเรื่องอะไร
 pub const SESSION_FOCUS_RULES: &str = r#"
@@ -103,17 +106,26 @@ pub fn build_system_prompt(
     agents_rules: Option<&str>,
     today: &str,
     session_focus: Option<&str>,
+    project_block: Option<&str>,
     tone_block: Option<&str>,
     skill_catalog: Option<&str>,
 ) -> (String, Vec<String>) {
     let mut system = SYSTEM_PROMPT.to_string();
     let mut logs: Vec<String> = Vec::new();
 
+    if project_block.is_some() {
+        system.push_str(ACTIVE_PROJECT_RULES);
+    }
     if let Some(focus) = session_focus {
         system.push_str(SESSION_FOCUS_RULES);
         system.push_str("\n\n");
         system.push_str(focus);
-        logs.push("🧭 session focus injected (เป้าหมายเดิมของแชท)".to_string());
+        logs.push("🧭 session focus injected (เป้าหมาย + งานค้างของแชท)".to_string());
+    }
+    if let Some(pj) = project_block {
+        system.push_str("\n\n");
+        system.push_str(pj);
+        logs.push("📁 project context injected (ชื่อโปรเจกต์ + โฟลเดอร์)".to_string());
     }
     if let Some(tone) = tone_block {
         system.push_str("\n\n");
@@ -197,6 +209,22 @@ pub fn build_system_prompt(
     (system, logs)
 }
 
+/// สร้างบล็อก PROJECT (ชื่อโปรเจกต์ + โฟลเดอร์ + ไฟล์ระดับบน)
+/// ให้โมเดลรู้ว่าตัวเอง "อยู่ที่ไหน" — ไม่งั้นมันจะบอกว่ามองไม่เห็นโปรเจกต์
+/// ⚠️ parity: คู่กับ projectBlock ใน research-agent.js
+pub fn project_block(name: &str, dir: &str, files: &[String]) -> String {
+    let mut b = String::from("== PROJECT ==\n");
+    b.push_str(&format!("- Name: {}\n", name));
+    b.push_str(&format!("- Directory: {}\n", dir));
+    if files.is_empty() {
+        b.push_str("- Files at root: (none visible)\n");
+    } else {
+        b.push_str(&format!("- Files at root: {}\n", files.join(", ")));
+    }
+    b.push_str("- Every file tool is relative to this directory. You CAN read and edit these files.\n  Never say you cannot see the project, and never ask the user which project this is — it is written above.");
+    b
+}
+
 /// แผนที่อนุมัติแล้ว (sanitize แล้ว) — ใช้ inject เข้า system prompt
 #[derive(Debug, Clone)]
 pub struct PlanInjection {
@@ -233,5 +261,24 @@ mod tests {
     fn member_spark_differs_only_in_tool_line() {
         assert!(MEMBER_SPARK_RULES.contains("custom tools are admin-only"));
         assert!(!SPARK_RULES.contains("custom tools are admin-only"));
+    }
+
+    #[test]
+    fn project_block_says_where_we_are() {
+        let b = project_block(
+            "Game-Core-Engine",
+            "D:\\Github\\Game-Core-Engine",
+            &["reports/".to_string(), "index.html".to_string()],
+        );
+        assert!(b.contains("Game-Core-Engine"), "{b}");
+        assert!(b.contains("D:\\Github\\Game-Core-Engine"), "{b}");
+        assert!(b.contains("reports/, index.html"), "{b}");
+        assert!(b.contains("Never say you cannot see the project"), "{b}");
+    }
+
+    #[test]
+    fn project_block_empty_files_says_none_visible() {
+        let b = project_block("ทั่วไป", "C:/tmp/general", &[]);
+        assert!(b.contains("(none visible)"), "{b}");
     }
 }

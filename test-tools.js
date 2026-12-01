@@ -100,6 +100,56 @@ const assert = (c, msg) => { results.push(c); console.log((c ? "✅" : "❌") + 
     const seen = LAST_SEEN; // ยืนยัน tool list ยังคงมี string_stats ใน run ที่ 2
     assert(seen.includes("string_stats"), "D: skill ค้างรอในทะเบียน (persist ข้าม run)");
 
+    // E: file_read แบ่งหน้า (รอบ #12 — parity กับ Rust) ไฟล์ใหญ่ต้องอ่านเป็นหน้าได้
+    {
+      const text = "x".repeat(6000);
+      const a = ra.readSlice(text, "big.txt", 0, 100);
+      assert(/of 6000/.test(a), "E: รายงานความยาวไฟล์ทั้งหมด");
+      assert(/next offset=100/.test(a), "E: บอก offset ถัดไป");
+      const b = ra.readSlice(text, "big.txt", 100, 100);
+      assert(/\(chars 100-200 of 6000\)/.test(b), "E: อ่านช่วงกลางได้");
+      const c = ra.readSlice(text, "big.txt", 0, 100000);
+      assert(/\(chars 0-6000 of 6000\)/.test(c), "E: limit เกินเพดานถูก clamp");
+      assert(/end of file/.test(c), "E: บอกว่าถึงท้ายไฟล์");
+      let threw = false;
+      try {
+        ra.readSlice(text, "big.txt", 99999, 100);
+      } catch (e) {
+        threw = /past end of file/.test(String(e.message || e));
+      }
+      assert(threw, "E: offset เกินท้ายไฟล์ต้อง error");
+      const real = ra.readSlice("ก".repeat(50), "th.txt", 0, 10);
+      assert(/ก{10}/.test(real), "E: ตัดกลางตัวอักษรไทยไม่ได้");
+    }
+
+    // F: PROJECT block + listRootEntries (รอบ #12 — parity กับ Rust)
+    {
+      const b = ra.projectBlock("Game-Core-Engine", "D:\\Github\\Game-Core-Engine", ["reports/", "index.html"]);
+      assert(/Game-Core-Engine/.test(b), "F: ต้องมีชื่อโปรเจกต์");
+      assert(/Files at root: reports\/, index\.html/.test(b), "F: ต้องมีรายการไฟล์ระดับบน");
+      assert(/Never say you cannot see the project/.test(b), "F: ต้องห้ามบอกว่ามองไม่เห็นโปรเจกต์");
+      const empty = ra.projectBlock("x", "C:/tmp", []);
+      assert(/\(none visible\)/.test(empty), "F: ไม่มีไฟล์ = none visible");
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ta-proj-"));
+      fs.writeFileSync(path.join(tmpDir, "a.txt"), "x");
+      fs.mkdirSync(path.join(tmpDir, "sub"));
+      fs.mkdirSync(path.join(tmpDir, "node_modules"));
+      const names = ra.listRootEntries(tmpDir);
+      assert(names.includes("a.txt") && names.includes("sub"), "F: ต้องระบุไฟล์+โฟลเดอร์");
+      assert(!names.includes("node_modules"), "F: ต้องข้ามโฟลเดอร์ระบบ");
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // G: loop guard — กันโมเดลวนเรียก tool เดิม (รอบ #12 — parity กับ Rust)
+    {
+      const w = ra.repeatWarning("file_read", "reports/index.html", 3);
+      assert(/file_read/.test(w), "G: ต้องบอกชื่อ tool");
+      assert(/reports\/index\.html/.test(w), "G: ต้องบอก path");
+      assert(/Change your approach/.test(w), "G: ต้องบอกให้เปลี่ยนวิธี");
+      assert(ra.repeatWarning("file_read", "reports/index.html", 2) === "", "G: ครั้งที่ 2 ยังไม่ต้องเตือน");
+      assert(ra.repeatWarning("calculator", "", 5) === "", "G: tool ที่ไม่มี path = ไม่เตือน");
+    }
+
     await ra.whenLearned(); // รอ reflector ทุกตัวที่ pending ให้จบ (non-blocking แล้วจะรอถูก)
     console.log("\n" + (results.every(Boolean) ? "ทุกข้อผ่าน ✓" : "มีข้อไม่ผ่าน ✗") + ` (${results.filter(Boolean).length}/${results.length})`);
     process.exit(results.every(Boolean) ? 0 : 1);

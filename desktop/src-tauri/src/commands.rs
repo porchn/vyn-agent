@@ -311,6 +311,7 @@ pub async fn ask(
         spec_mode: spec_tl,
         approved_plan: approved,
         ws: Some(ws_obj.id.clone()),
+        ws_name: Some(ws_obj.name.clone()),
         api_key,
         key_source,
     };
@@ -486,6 +487,7 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         spec_mode: run.spec_mode,
         approved_plan: run.approved_plan,
         root: Some(ws_dir.clone()),
+        ws_name: run.ws_name.clone(),
         trusted,
         signal: signal.clone(),
         // model + key ของ run นี้ (รายแชท) — ไม่เขียนทับ config กลาง
@@ -1522,6 +1524,7 @@ mod tests {
             spec_mode: false,
             approved_plan: None,
             ws: None,
+            ws_name: None,
             api_key: None,
             key_source: String::new(),
         }

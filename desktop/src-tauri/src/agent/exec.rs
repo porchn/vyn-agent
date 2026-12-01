@@ -53,6 +53,49 @@ const PROJECT_SKIP_DIRS: &[&str] = &[
     ".venv",
 ];
 
+/// คำเตือนเมื่อโมเดลเรียก tool เดิมกับ path เดิมซ้ำเกิน 3 ครั้งในรอบเดียว
+/// (กันวนจนกิน token — รอบ #12: เคยยิง file_read เดิม 20+ ครั้งจนครบ max steps)
+/// ⚠️ parity: คู่กับ repeatWarning ใน research-agent.js (ข้อความตรงกันทุกตัวอักษร)
+pub fn repeat_warning(tool: &str, path: &str, count: u32) -> String {
+    if count < 3 || path.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n[LOOP GUARD] You called {tool} on \"{path}\" {count} times in this run and the result did not change.\n-> Change your approach: use file_grep to find a line number, then file_read with offset, or edit the file directly."
+    )
+}
+
+/// รายการไฟล์/โฟลเดอร์ระดับบนของโปรเจกต์ (สูงสุด 40 รายการ) — ใช้ทำบล็อก == PROJECT ==
+/// ⚠️ parity: คู่กับ listRootEntries ใน research-agent.js (ตัวกรองเหมือนกันทุกข้อ)
+pub fn list_root_entries(root: &Path) -> Vec<String> {
+    const MAX: usize = 40;
+    let Ok(read) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let is_dir = ft.is_dir();
+        if is_dir && PROJECT_SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        // โฟลเดอร์ที่ซ่อน (ขึ้นต้นด้วยจุด) + ไฟล์ .env ถูกข้าม (เทียบ JS)
+        if name.starts_with('.') && (is_dir || name.eq_ignore_ascii_case(".env")) {
+            continue;
+        }
+        out.push(name);
+        if out.len() >= MAX {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    out
+}
+
 const PROTECTED_RE: &str = r"(?i)(?:^|[\\/])(?:openrouter_key|node_modules|\.git|\.agent_memory|agent_playbook\.json|agent-events\.jsonl|\.env(?:\.[^\\/]*)?)(?:[\\/]|$)";
 
 static TEXT_EXT: Lazy<Regex> = Lazy::new(|| Regex::new(TEXT_EXT_RE).expect("ext regex"));
@@ -178,6 +221,16 @@ fn arg_str(args: &Value, key: &str) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string()
+}
+
+/// อ่านค่าตัวเลขจาก args — รับทั้ง JSON number และ string ที่เป็นตัวเลข
+/// (โมเดลมักส่ง "offset":"20000" เป็น string)
+fn arg_int(args: &Value, key: &str) -> Option<i64> {
+    match args.get(key) {
+        Some(Value::Number(n)) => n.as_i64(),
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -365,6 +418,11 @@ async fn tool_js_eval(args: &Value, ctx: &ToolCtx) -> Result<String> {
     })
 }
 
+/// จำนวนตัวอักษรที่ file_read อ่านได้ต่อครั้ง (default)
+pub const FILE_READ_CHARS: usize = 20_000;
+/// เพดานสูงสุดต่อครั้ง (ไม่เกินนี้ ไม่ว่าจะขอเท่าไร)
+pub const FILE_READ_CHARS_MAX: usize = 40_000;
+
 // ---------------------------------------------------------------------
 // TOOL: file_list / file_read / file_write
 // ---------------------------------------------------------------------
@@ -493,6 +551,39 @@ fn tool_file_list(args: &Value, ctx: &ToolCtx) -> Result<String> {
     Ok(out)
 }
 
+/// ตัดหน้าไฟล์ — ฟังก์ชันบริสุทธิ์ (เทสต์ได้โดยไม่ต้องมี ToolCtx)
+/// offset/limit นับเป็นตัวอักษร (UTF-8 safe)
+pub fn read_slice(
+    text: &str,
+    rel: &str,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let total = chars.len();
+    let off = offset.unwrap_or(0).max(0).min(i64::from(u32::MAX)) as usize;
+    if off > total {
+        return Err(AppError::msg(format!(
+            "offset past end of file ({total} chars)"
+        )));
+    }
+    let lim = limit
+        .unwrap_or(FILE_READ_CHARS as i64)
+        .clamp(1, FILE_READ_CHARS_MAX as i64) as usize;
+    let end = off.saturating_add(lim).min(total);
+    let body: String = chars[off..end].iter().collect();
+    let mut out = format!("### FILE {rel} (chars {off}-{end} of {total})\n{body}");
+    if end < total {
+        out.push_str(&format!(
+            "\n[next offset={end}; {} chars left]",
+            total - end
+        ));
+    } else {
+        out.push_str("\n[end of file]");
+    }
+    Ok(out)
+}
+
 fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let rel = arg_str(args, "path");
     let abs = safe_project_path(&rel, &ctx.root)?;
@@ -503,7 +594,7 @@ fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Err(AppError::msg(format!("File not found: {rel}")));
     }
     let text = std::fs::read_to_string(&abs)?;
-    Ok(format!("### FILE {rel}\n{}", truncate(&text, 20_000)))
+    read_slice(&text, &rel, arg_int(args, "offset"), arg_int(args, "limit"))
 }
 
 fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
@@ -1114,6 +1205,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeat_warning_appears_after_third_call() {
+        let w = repeat_warning("file_read", "reports/index.html", 3);
+        assert!(w.contains("file_read"), "{w}");
+        assert!(w.contains("reports/index.html"), "{w}");
+        assert!(w.contains("Change your approach"), "{w}");
+        assert!(repeat_warning("file_read", "reports/index.html", 2).is_empty());
+    }
+
+    #[test]
+    fn list_root_entries_skips_hidden_and_system_dirs() {
+        let dir = std::env::temp_dir().join(format!("ta-lre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
+        let names = list_root_entries(&dir);
+        assert!(names.contains(&"a.txt".to_string()), "{names:?}");
+        assert!(names.contains(&"sub".to_string()), "{names:?}");
+        assert!(!names.contains(&"node_modules".to_string()), "{names:?}");
+        assert!(!names.contains(&".git".to_string()), "{names:?}");
+        assert!(!names.contains(&".env".to_string()), "{names:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn strips_html() {
         let html = "<html><head><style>x{}</style></head><body><h1>Title</h1><p>Hello <b>world</b></p><script>bad()</script></body></html>";
         let out = strip_html(html);
@@ -1182,5 +1300,70 @@ mod tests {
         assert!(!glob_match("**/*.js", "a.js"));
         assert!(glob_match("*.js", "a.js"));
         assert!(!glob_match("*.js", "a.txt"));
+    }
+
+    // ---- file_read แบ่งหน้า (รอบ #12) ----
+
+    #[test]
+    fn arg_int_accepts_number_and_string() {
+        // โมเดลมักส่ง offset เป็น string ("20000") — ต้องรับได้ทั้งสองแบบ
+        let v = json!({ "a": 5, "b": "20000", "c": "x" });
+        assert_eq!(arg_int(&v, "a"), Some(5));
+        assert_eq!(arg_int(&v, "b"), Some(20000));
+        assert_eq!(arg_int(&v, "c"), None);
+        assert_eq!(arg_int(&v, "z"), None);
+    }
+
+    #[test]
+    fn read_slice_pages_through_large_file() {
+        let body: String = (0..1000).map(|i| format!("line{i}\n")).collect();
+        let total = body.chars().count();
+        let out = read_slice(&body, "big.txt", Some(0), Some(100)).expect("read");
+        assert!(
+            out.contains(&format!("of {total}")),
+            "must report total length: {out}"
+        );
+        assert!(
+            out.contains("next offset=100"),
+            "must report next offset: {out}"
+        );
+
+        let out2 = read_slice(&body, "big.txt", Some(100), Some(100)).expect("read");
+        assert!(
+            out2.contains(&format!("(chars 100-200 of {total})")),
+            "{out2}"
+        );
+        assert!(
+            !out2.contains("line0\n"),
+            "must not repeat the head: {out2}"
+        );
+    }
+
+    #[test]
+    fn read_slice_offset_accepts_string_number() {
+        let out = read_slice("0123456789", "a.txt", Some(5), None).expect("read");
+        assert!(out.contains("(chars 5-10 of 10)"), "{out}");
+        assert!(out.contains("end of file"), "{out}");
+    }
+
+    #[test]
+    fn read_slice_offset_past_end_is_error() {
+        let e = read_slice("abc", "a.txt", Some(99), None).unwrap_err();
+        assert!(e.to_string().contains("past end of file"), "{e}");
+    }
+
+    #[test]
+    fn read_slice_limit_is_clamped() {
+        let body = "x".repeat(6000);
+        let out = read_slice(&body, "big.txt", Some(0), Some(100_000)).expect("read");
+        assert!(out.contains("(chars 0-6000 of 6000)"), "{out}");
+    }
+
+    #[test]
+    fn read_slice_is_utf8_safe() {
+        // ตัดกลางตัวอักษรไทยไม่ได้
+        let body = "ก".repeat(100);
+        let out = read_slice(&body, "a.txt", Some(0), Some(10)).expect("read");
+        assert!(out.contains(&"ก".repeat(10)), "{out}");
     }
 }

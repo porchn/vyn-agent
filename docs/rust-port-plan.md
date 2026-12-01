@@ -1285,6 +1285,50 @@ msg-error · composer · tool-row · editor-head/status · modal head/body/foot 
 - เลือก skill เปลี่ยนจาก `cleaned` → `task` (คำขอที่ LLM สกัดมา = ตรงงานกว่า)
 - `task_text` ที่ส่งโมเดลหลัก = `task` (ไม่ใช่ `cleaned`) เพื่อให้ได้คำขอที่กระชับขึ้น
 
+### 9.18 🧭 Agent context awareness — รู้ว่าทำอะไรอยู่ · อยู่โปรเจกต์ไหน · อะไรค้าง (รอบ 12)
+
+คำขอผู้ใช้: **"แก้วงจรที่ทำให้ agent 'ตอบว่ามองไม่เห็นโปรเจค' และหยุดงาน"**
+(ตัดสินใจร่วม: แก้ครบ 5 ข้อ · ไม่ทำ ledger · เลือกลงมือแบบ inline)
+
+#### อาการจริง (อ่านจาก transcript จริงของแชท ไม่ได้เดา)
+
+| # | วงจรบั๊ก | สาเหตุ | ผลกระทบ |
+|---|---|---|---|
+| 1 | `file_read` ไม่มี `offset` | tool spec มีแค่ `path` · `exec.rs` อ่านทั้งไฟล์แล้ว `truncate(20_000)` | agent ยิง `file_read` ไฟล์เดิม 20+ ครั้ง (offset ต่างๆ) → ได้หัวไฟล์เหมือนเดิมทุกครั้ง → ครบ 24 step · กิน **231,812 token** |
+| 2 | SESSION FOCUS anchor ผิด | `focus_block()` ใช้ข้อความผู้ใช้ **คนแรก** = *"ฮ่วย"* (คำบ่น) | agent ตอบ *"ผมมองไม่เห็นโปรเจคของคุณ… ไม่รู้ว่าคุณกำลังทำโปรเจกต์อะไรอยู่"* |
+| 3 | AFFECT ตัดสิน `hasRequest=no` | prompt v1 นิยาม *"reporting a problem without asking for anything"* = false | เข้าเส้นทาง reframe ที่สั่ง **"Do not call any tools"** → ถามคำถามเดิมซ้ำ 4 รอบ แล้วหยุดงาน |
+| 4 | ไม่มีบล็อก "อยู่ที่ไหน" | ฝั่ง Rust ไม่มี `== PROJECT ==` เลย (ฝั่ง JS มี `# Active project workspace`) | โมเดลไม่รู้ชื่อ/โฟลเดอร์/ไฟล์ระดับบน → บอกว่ามองไม่เห็น |
+
+#### แก้ 5 จุด (parity Rust ↔ JS ทุกตัวอักษร)
+
+| # | อะไร | Rust | JS |
+|---|---|---|---|
+| 1 | `file_read` แบ่งหน้า | `exec.rs` → `arg_int()` + `read_slice()` (pure fn) + `FILE_READ_CHARS` / `_MAX` | `research-agent.js` → `readSlice()` (UTF-8 safe) |
+| 2 | บล็อกเป้าหมาย/งานค้าง | `affect.rs` → `goal_block()` + `fallback_goal()` | `affect.js` → `goalBlock()` + `fallbackGoal()` |
+| 3 | บล็อกโปรเจกต์ | `prompt.rs` → `project_block()` + `exec::list_root_entries()` | `research-agent.js` → `projectBlock()` + `listRootEntries()` |
+| 4 | AFFECT v2 | `affect_llm.rs` → prompt v2 + `goal`/`pending`/`done` + หน้าต่างหัว 3 + ท้าย 12 | `affect-llm.js` → เหมือนกันทุกตัวอักษร |
+| 5 | loop guard | `exec.rs` → `repeat_warning()` + นับ (tool, path) ทั้งรอบ | `research-agent.js` → `repeatWarning()` + `ctx.callCounts` |
+
+#### ข้อสัญญา (สำคัญ — อย่าแก้ผิดทาง)
+
+- **goal** = สิ่งที่ผู้ใช้สั่ง · **pending** = *สถานะ* ของ goal (ยังทำไม่ได้ = ยังค้าง) — ไม่มี to-do list แยก
+- **ไม่มี ledger / ไฟล์ state ใหม่** — LLM อ่านเป้าหมายจากประวัติแชททุก turn (หัว 3 + ท้าย 12 · รวม ≤ 6,000 ตัวอักษร)
+  → ข้อจำกัดที่รู้ล่วงหน้า: แชทยาวมาก → goal อาจหลุดจากหน้าต่าง → ถือว่า "ยังไม่มี goal" (ปลอดภัย ไม่เดา)
+- `hasRequest` ขาด = **ล้มเหลว** (fallback regex) · `goal`/`pending`/`done` ขาด = default (ไม่ทำให้ทั้งรอบล้ม)
+- `AFFECT_PROMPT_VERSION` v1 → **v2** (cache ล้างเอง) · `RECENT_CTX_CHARS` 200 → 400
+- marker ของ tool output เป็น ASCII (`### FILE … (chars a-b of n)` · `[next offset=N; M chars left]` · `[end of file]`) ให้เข้ากับ style เดิม
+
+#### เทสต์
+
+| ไฟล์ | อะไร |
+|---|---|
+| `src/agent/exec.rs` (tests) | `read_slice_*` 5 · `arg_int` · `repeat_warning` · `list_root_entries` |
+| `src/agent/affect.rs` (tests) | `goal_block_*` 3 · `fallback_goal_*` 2 |
+| `src/agent/affect_llm.rs` (tests) | parse v2 (goal/pending/done) · หน้าต่างหัว 3 + ท้าย 12 · งบ 6,000 ตัวอักษร |
+| `src/agent/prompt.rs` (tests) | `project_block_*` 2 |
+| `test-affect.js` · `test-affect-llm.js` · `test-tools.js` | คู่กับ Rust ทุกจุด (35 · 38 · 31 ข้อ) |
+| `desktop/tools/verify-round12.mjs` | CDP บนแอปที่ติดตั้งแล้ว — เป้าหมายยังอยู่หลังบ่น · ไม่ถามว่าอยู่โปรเจกต์ไหน · `file_read` แบ่งหน้า |
+
 ## 10. คำสั่งที่ใช้ตรวจงาน (copy-ready)
 
 ```powershell
@@ -1362,4 +1406,9 @@ node tools\verify-round11.mjs --port 9424
 # หมายเหตุ: ตั้ง affectModel เป็นโมเดลเร็ว (เช่น openrouter/free) → เร็วกว่ามาก (ตอนนี้ default = โมเดลหลัก = ช้า)
 # ปรับ timeout ของ affect call: $env:AGENT_AFFECT_TIMEOUT_MS = 8000
 node tools\cleanup-r9-chats.mjs --port 9384 --hours 50   # → ล้างแชททดสอบที่ค้าง (ไม่แตะแชทผู้ใช้)
+
+# ทดสอบรอบ 12 (agent context awareness — เป้าหมาย/โปรเจกต์/งานค้าง + file_read แบ่งหน้า + loop guard)
+node tools\verify-round12.mjs --port 9441
+# → เป้าหมายยังอยู่หลังบ่น "ยังทำงานไม่ได้" · ไม่ถามว่าอยู่โปรเจกต์ไหน
+#   · มีบล็อก PROJECT + GOAL&PENDING · file_read คืน "chars 0-20000 of N" + next offset
 ```

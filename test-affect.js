@@ -17,7 +17,8 @@ const {
   cleanProjectContext,
   detectTone,
   analyze,
-  focusBlock,
+  goalBlock,
+  fallbackGoal,
   toneBlock,
   prepareSessionHistory,
   previewToolResult,
@@ -182,25 +183,51 @@ check("บ่นล้วน → บอกให้ถามกลับ 1 ค�
   assert.ok(b.includes("ask ONE specific question"), "ต้องถามกลับ 1 คำถาม");
 });
 
-console.log("== AFFECT: SESSION FOCUS ==");
+console.log("== AFFECT: GOAL & PENDING ==");
 
-const histFocus = [
+const histGoal = [
   { role: "user", content: "พอร์ตระบบเป็น Rust" },
   { role: "assistant", content: "เริ่มแล้ว" },
   { role: "user", content: "ทำต่อ" },
 ];
 
-check("focus block บอกเป้าหมายเดิม + ข้อความล่าสุด", () => {
-  const p = prepareSessionHistory(histFocus, 8, 1200, 8000);
-  const f = focusBlock(p);
-  assert.ok(f, "ต้องมี focus block");
-  assert.ok(f.includes("พอร์ตระบบเป็น Rust"), "ต้องมีเป้าหมายเดิม");
-  assert.ok(f.includes("Most recent"), "ต้องบอกข้อความล่าสุด");
+check("goal block บอกเป้าหมาย + งานค้าง + ข้อความล่าสุด", () => {
+  const b = goalBlock("พอร์ตระบบเป็น Rust", ["แก้โมดูล auth"], false, "ทำต่อ");
+  assert.ok(b, "ต้องมี goal block");
+  assert.ok(b.includes("พอร์ตระบบเป็น Rust"), "ต้องมีเป้าหมาย");
+  assert.ok(b.includes("แก้โมดูล auth"), "ต้องมีงานค้าง");
+  assert.ok(b.includes("ยังไม่เสร็จ"), "ต้องบอกสถานะ");
+  assert.ok(b.includes("ทำต่อ"), "ต้องมีข้อความล่าสุด");
 });
 
-check("ไม่มีข้อความผู้ใช้ → ไม่มี focus block", () => {
+check("goal ว่าง → ไม่มี block", () => {
+  assert.strictEqual(goalBlock("", [], false, "สวัสดี"), null);
+});
+
+check("goal เสร็จแล้ว → สถานะเสร็จแล้ว", () => {
+  const b = goalBlock("สร้างแอป", [], true, "ใช้ได้แล้ว");
+  assert.ok(b.includes("เสร็จแล้ว"), b);
+});
+
+check("fallback goal ข้ามคำบ่น ไปหางานจริง", () => {
+  const p = prepareSessionHistory(
+    [
+      { role: "user", content: "ฮ่วย" },
+      { role: "assistant", content: "อะไรผิดพลาดครับ" },
+      { role: "user", content: "ช่วยแก้บั๊กในเกมให้ฉันด้วย" },
+    ],
+    8,
+    1200,
+    8000
+  );
+  const g = fallbackGoal(p);
+  assert.ok(g.includes("แก้บั๊ก"), "ต้องเลือกข้อความที่ actionable: " + g);
+  assert.ok(!g.includes("ฮ่วย"), "ต้องไม่ใช้คำบ่น: " + g);
+});
+
+check("ไม่มีข้อความ actionable → fallback = ว่าง", () => {
   const p = prepareSessionHistory([{ role: "assistant", content: "สวัสดี" }], 8, 1200, 8000);
-  assert.strictEqual(focusBlock(p), null);
+  assert.strictEqual(fallbackGoal(p), "");
 });
 
 console.log("== AFFECT: เตรียมประวัติแชท (prepareSessionHistory) ==");

@@ -26,6 +26,7 @@ SPARK — ภารกิจของ agent ถูกฝังใน system prom
 - **📐 Spec mode (Kiro)**: ปุ่ม 📐 (แยกจากปุ่มแผน — เปิดอันหนึ่งปิดอีกอัน) → งานใหญ่เขียน **REQUIREMENTS → DESIGN → TASKS** ก่อน แล้วเรียก `save_plan` ครั้งเดียวรออนุมัติ (รอบนี้ agent อ่านอย่างเดียว แก้ไฟล์ไม่ได้จนกว่าจะอนุมัติ)
 - **🧠 เข้าใจอารมณ์ + บริบทจริงของแชท**: ข้อความด่าถูก **แยกอารมณ์ออกจากเนื้อหางาน** (ตัดคำหยาบ แต่ไม่แตะโค้ดในโค้ดบล็อก) → ถ้ามีคำขอจริง = รับอารมณ์ 1 ประโยคแล้วลงมือทำต่อ · ถ้าไม่มีคำขอ = ถามกลับ 1 คำถาม (ไม่อธิบายคำด่า ไม่เถียง ไม่ขอโทษซ้ำ) + **SESSION FOCUS** แทรกเป้าหมายเดิมของแชท + ข้อความล่าสุด ทุกรอบ (ประวัติยาวแค่ไหน anchor ก็รอด)
 - **🧠 AFFECT ชั้น LLM (รอบ 11)**: ให้ **โมเดลเป็นผู้ตัดสินใจ** ว่าอารมณ์คืออะไร + มีคำขอจริงไหม + คำขอคืออะไร (จับคำด่าแบบอ้อมค้อมที่ regex จับไม่ได้ · แยก "บ่น" ออกจาก "ขอแก้บั๊กนี้" ได้) → ตั้ง **โมเดลอ่านอารมณ์แยก** ได้ที่ dropdown ข้างโมเดลหลัก (ว่าง = ใช้โมเดลหลัก) · ถ้า LLM พัง/ช้า/ตอบผิดรูป → **fallback เป็น regex อัตโนมัติ** (ไม่มีทางทำให้แอปพัง) · ผลลัพธ์ถูก sanitize คำหยาบซ้ำก่อนส่งต่อเสมอ · cache ในเครื่อง (กันยิงซ้ำตอนกด regenerate)
+- **🧭 Agent context awareness (รอบ 12)**: agent **รู้ว่าทำงานอะไรอยู่ · อยู่โปรเจกต์ไหน · อะไรยังค้าง** — บล็อก `== PROJECT ==` (ชื่อ/โฟลเดอร์/ไฟล์ระดับบน) + `== SESSION GOAL & PENDING WORK ==` (เป้าหมาย + งานค้าง + สถานะ) แทรกใน system prompt ทุกรอบ → บ่นว่า *"ยังทำงานไม่ได้"* แล้ว agent **ทำต่อ** แทนที่จะถามว่าอยู่โปรเจกต์ไหน · `file_read` **แบ่งหน้าได้** (`offset`/`limit` → อ่านไฟล์ใหญ่ทีละ 20,000 ตัวอักษร ไม่วนจนกิน token) · **loop guard** เตือนเมื่อเรียก tool+path เดิมซ้ำเกิน 3 ครั้งในรอบเดียว
 - **🧱 Progressive disclosure**: custom tool ที่ตรงกับงานเท่านั้นที่ได้ schema เต็ม · ตัวที่เหลืออยู่แค่ใน `SKILL CATALOG` (1 บรรทัด/skill) แล้วเรียก `skill_load` เพื่อโหลดเต็ม **ใช้ต่อใน run เดียวกันได้เลย**
 - **⏩ ผล tool สด**: ทุก tool ที่จบจะขึ้น log `← {tool}: {ผลย่อ 1 บรรทัด}` ทันที ไม่ต้องรอจนจบ run
 - **📝 AGENTS.md (Tier 1)**: กฎของผู้ใช้ในไฟล์ `AGENTS.md` (อ่านทุก run, บังคับก่อน) — แก้ผ่านปุ่ม 📝 ใน UI ได้เลย (UTF-8, จำกัด 30k chars, `AGENT_AGENTS_FILE` เปลี่ยนตำแหน่งได้)
@@ -72,9 +73,10 @@ node test-auth.js          # v16: setup/login/rate-limit/session + worktree crea
 node test-workspace.js     # v16: per-run root — file_edit/checkpoint/run cwd ลง workspace ที่เลือก (7)
 node test-member.js        # ระบบสมาชิก + workspace ownership + key ส่วนตัว (ต้องว่างพอร์ต 8787; test ไม่ปิด server ให้อัตโนมัติ)
 node test-security-guards.js # SSRF, redirect, IP ranges และ path traversal/symlink guards
-node test-affect-llm.js     # AFFECT ชั้น LLM: prompt · parse JSON แบบเพี้ยน · loose parse · cache · merge · fallback (30)
-node test-affect.js         # อารมณ์ + บริบทจริงของแชท: ตัดคำหยาบ (เก็บ code span) · actionable · focus · reframe (32)
+node test-affect-llm.js     # AFFECT ชั้น LLM: prompt · parse JSON แบบเพี้ยน · loose parse · cache · merge · goal/pending/done · ctx window head3+tail12 (38)
+node test-affect.js         # อารมณ์ + บริบทจริงของแชท: ตัดคำหยาบ (เก็บ code span) · actionable · GOAL&PENDING block · fallback goal · reframe (35)
 node test-skills.js         # progressive disclosure: เลือก skill ที่ตรงงาน + catalog + usage + skill_load (11)
+node test-tools.js          # tools ทั้งชุด + file_read paging (offset/limit) + PROJECT block + loop guard (31)
 node test-compress.js       # บีบอัดงานแบบ loss-aware (18)
 ```
 

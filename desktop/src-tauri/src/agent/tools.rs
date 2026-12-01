@@ -64,8 +64,12 @@ pub fn base_specs() -> Vec<Value> {
         ),
         spec(
             "file_read",
-            "Read a small text file (md/txt/json/csv/js/html, max ~20k chars) from the project directory. Use to re-read reports/notes you (or the user) saved earlier.",
-            json!({ "path": { "type": "string", "description": "Relative path, e.g. reports/webgpu-2026.md" } }),
+            "Read a text file from the project directory. Large files come back page by page: pass \"offset\" (a character position) to continue where the previous read stopped, and use the \"next offset\" hint at the end of the result. Use file_grep to find a line number, then file_read with offset to reach that part of a big file.",
+            json!({
+                "path": { "type": "string", "description": "Relative path, e.g. reports/webgpu-2026.md" },
+                "offset": { "type": "integer", "description": "Character offset to start from (default 0). Use the 'next offset' hint from a previous read." },
+                "limit": { "type": "integer", "description": "How many characters to read (default 20000, max 40000)" }
+            }),
             &["path"],
         ),
         spec(

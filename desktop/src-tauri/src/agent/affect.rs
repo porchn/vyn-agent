@@ -249,6 +249,12 @@ pub struct UserState {
     pub original: String,
     /// ที่มาของคำตัดสิน: "llm" | "regex" (ใช้ debug/log)
     pub source: &'static str,
+    /// เป้าหมายของแชท (มาจาก LLM — ว่าง = ยังไม่มีเป้าหมายชัด)
+    pub goal: String,
+    /// งานที่ยังค้างอยู่ (รอบ #12)
+    pub pending: Vec<String>,
+    /// เป้าหมายหลักเสร็จแล้วหรือยัง (รอบ #12)
+    pub done: bool,
 }
 
 // ---------------------------------------------------------------------
@@ -507,6 +513,9 @@ pub fn analyze(text: &str) -> UserState {
         task: cleaned,
         original: text.to_string(),
         source: "regex",
+        goal: String::new(),
+        pending: Vec::new(),
+        done: false,
     }
 }
 
@@ -525,7 +534,7 @@ pub fn clean_project_context(text: &str) -> String {
 }
 
 // ---------------------------------------------------------------------
-// SESSION FOCUS — เป้าหมายเดิมของแชท + ข้อความล่าสุด
+// SESSION GOAL & PENDING WORK — เป้าหมายของแชท + งานที่ค้าง (รอบ #12)
 // ---------------------------------------------------------------------
 
 /// ตัดข้อความให้เหลือ n ตัวอักษร (ตัดท้าย)
@@ -537,32 +546,51 @@ fn clip(s: &str, n: usize) -> String {
     format!("{cut}…")
 }
 
-/// สร้างบล็อก SESSION FOCUS (เป้าหมายเดิมของแชท + ข้อความล่าสุด)
-/// → Option<ไม่มีข้อความผู้ใช้เลย = ไม่ต้อง inject>
-pub fn focus_block(prepared: &[Msg]) -> Option<String> {
-    let anchor = prepared
-        .iter()
-        .find(|(role, _)| role == "user")
-        .map(|(_, c)| c.clone())?;
-    let last_user = prepared
-        .iter()
-        .rev()
-        .find(|(role, _)| role == "user")
-        .map(|(_, c)| c.clone())
-        .unwrap_or_default();
-    let mut b = String::from("== SESSION FOCUS ==\n");
+/// สร้างบล็อก SESSION GOAL & PENDING WORK (เป้าหมายของแชท + งานที่ค้าง + สถานะ)
+/// → Option<ยังไม่มีเป้าหมายชัด = ไม่ต้อง inject>
+/// ⚠️ เป้าหมายมาจาก AFFECT LLM (อ่านประวัติแชท) — ไม่ใช่ "ข้อความผู้ใช้คนแรก"
+///    (เพราะข้อความแรกมักเป็นคำบ่น เช่น "ฮ่วย" → โมเดลเลยคิดว่าไม่รู้ว่าทำอะไรอยู่)
+pub fn goal_block(goal: &str, pending: &[String], done: bool, last_user: &str) -> Option<String> {
+    let g = goal.trim();
+    if g.is_empty() {
+        return None;
+    }
+    let mut b = String::from("== SESSION GOAL & PENDING WORK ==\n");
+    b.push_str(&format!("- Goal: {}\n", clip(g, 300)));
     b.push_str(&format!(
-        "- Original goal of this chat: \"{}\"\n",
-        clip(&anchor, 300)
+        "- Status: {}\n",
+        if done && pending.is_empty() {
+            "เสร็จแล้ว"
+        } else {
+            "ยังไม่เสร็จ"
+        }
     ));
-    if last_user != anchor {
+    if pending.is_empty() {
+        b.push_str("- Pending: (none)\n");
+    } else {
+        b.push_str("- Pending:\n");
+        for p in pending.iter().take(5) {
+            b.push_str(&format!("  {}\n", clip(p, 200)));
+        }
+    }
+    if !last_user.trim().is_empty() {
         b.push_str(&format!(
-            "- Most recent thing the user said: \"{}\"\n",
-            clip(&last_user, 200)
+            "- Latest message: {}\n",
+            clip(last_user.trim(), 200)
         ));
     }
-    b.push_str("- Later messages refine that goal; only a clear topic change replaces it. Use this focus to understand short or emotional follow-ups instead of restarting from scratch.");
+    b.push_str("- Continue working on the goal and the pending items above. Do NOT ask the user what you are working on or which project this is. If the goal is already satisfied, say so plainly.");
     Some(b)
+}
+
+/// fallback เมื่อ LLM พัง/ไม่มีเป้าหมาย — หา anchor ที่เป็น "งานจริง"
+/// (ข้อความผู้ใช้แรกที่ actionable) · ถ้าไม่มีเลย = ว่าง (ปลอดภัย — ไม่เดา)
+pub fn fallback_goal(prepared: &[Msg]) -> String {
+    prepared
+        .iter()
+        .find(|(role, content)| role == "user" && analyze(content).actionable)
+        .map(|(_, c)| c.clone())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------
@@ -570,7 +598,7 @@ pub fn focus_block(prepared: &[Msg]) -> Option<String> {
 // ---------------------------------------------------------------------
 
 /// ข้อความที่ส่งแทนงาน เมื่อผู้ใช้บ่นแต่ไม่ได้บอกว่าจะให้ทำอะไร
-pub const REFRAMED_TASK: &str = "(The user's latest message carried emotion but contained no concrete request. Reply in the SAME language the user used (Thai message -> reply in Thai), in 1-3 short sentences: first acknowledge the emotion naturally and briefly — do not repeat the profanity, do not lecture, do not apologise repeatedly — then ask ONE specific question about what to do next, grounded in the SESSION FOCUS below. Do not call any tools.)";
+pub const REFRAMED_TASK: &str = "(The user's latest message carried emotion but contained no concrete request. Reply in the SAME language the user used (Thai message -> reply in Thai), in 1-3 short sentences: first acknowledge the emotion naturally and briefly — do not repeat the profanity, do not lecture, do not apologise repeatedly — then ask ONE specific question about what to do next, grounded in the SESSION GOAL & PENDING WORK block below. Do not call any tools.)";
 
 /// กฎใน system prompt เมื่อผู้ใช้มีอารมณ์
 pub fn tone_block(state: &UserState) -> Option<String> {
@@ -588,7 +616,7 @@ pub fn tone_block(state: &UserState) -> Option<String> {
     if state.actionable {
         b.push_str("- The message DOES contain a concrete request: acknowledge the emotion in ONE short sentence (max ~12 words), then do the work immediately. One acknowledgement only, no repeated apologies.\n");
     } else {
-        b.push_str("- The message contains NO concrete request: reply in 1-3 short sentences — acknowledge briefly, then ask ONE specific question about what to do next, grounded in the SESSION FOCUS below. Do not call tools.\n");
+        b.push_str("- The message contains NO concrete request: reply in 1-3 short sentences — acknowledge briefly, then ask ONE specific question about what to do next, grounded in the SESSION GOAL & PENDING WORK block below. Do not call tools.\n");
     }
     b.push_str("- Whatever the mood, the work itself still matters more than the mood.");
     Some(b)
@@ -824,23 +852,50 @@ mod tests {
     }
 
     #[test]
-    fn focus_block_reports_goal() {
-        let hist = vec![
-            m("user", "พอร์ตระบบเป็น Rust"),
-            m("assistant", "เริ่มแล้ว"),
-            m("user", "ทำต่อ"),
-        ];
-        let p = prepare_session_history(&hist, 8, 1200, 8000);
-        let f = focus_block(&p).expect("focus");
-        assert!(f.contains("พอร์ตระบบเป็น Rust"));
-        assert!(f.contains("Most recent"));
+    fn goal_block_lists_goal_and_pending() {
+        let b = goal_block(
+            "แก้เกมให้เล่นได้",
+            &["เพิ่มเกมลูป".to_string(), "เชื่อมปุ่มเริ่ม".to_string()],
+            false,
+            "ก็มันเล่นไม่ได้",
+        )
+        .expect("block");
+        assert!(b.contains("แก้เกมให้เล่นได้"), "{b}");
+        assert!(b.contains("เพิ่มเกมลูป"), "{b}");
+        assert!(b.contains("เชื่อมปุ่มเริ่ม"), "{b}");
+        assert!(b.contains("ยังไม่เสร็จ"), "{b}");
+        assert!(b.contains("ก็มันเล่นไม่ได้"), "{b}");
     }
 
     #[test]
-    fn focus_block_none_without_user_message() {
+    fn goal_block_empty_goal_is_none() {
+        assert!(goal_block("", &[], false, "สวัสดี").is_none());
+    }
+
+    #[test]
+    fn goal_block_done_has_no_pending() {
+        let b = goal_block("สร้างแอป", &[], true, "ใช้ได้แล้ว").expect("block");
+        assert!(b.contains("เสร็จแล้ว"), "{b}");
+    }
+
+    #[test]
+    fn fallback_goal_skips_vent_and_finds_actionable() {
+        let hist = vec![
+            m("user", "ฮ่วย"),
+            m("assistant", "อะไรผิดพลาดครับ"),
+            m("user", "ช่วยแก้บั๊กในเกมให้ฉันด้วย"),
+        ];
+        let p = prepare_session_history(&hist, 8, 1200, 8000);
+        let g = fallback_goal(&p);
+        assert!(g.contains("แก้บั๊ก"), "fallback ต้องข้ามคำบ่น: {g}");
+        assert!(!g.contains("ฮ่วย"), "fallback ต้องไม่ใช้คำบ่น: {g}");
+    }
+
+    #[test]
+    fn fallback_goal_empty_without_actionable_user_message() {
         let hist = vec![m("assistant", "สวัสดี")];
         let p = prepare_session_history(&hist, 8, 1200, 8000);
-        assert!(focus_block(&p).is_none());
+        assert!(fallback_goal(&p).is_empty());
     }
 
     #[test]

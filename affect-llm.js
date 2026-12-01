@@ -23,7 +23,7 @@ const { TONE, stripProfanity } = affect;
 // ---------------------------------------------------------------------
 
 /** เวอร์ชัน prompt — เปลี่ยน prompt = ต้องล้าง cache (อยู่ใน key) */
-const AFFECT_PROMPT_VERSION = "v1";
+const AFFECT_PROMPT_VERSION = "v2";
 
 /**
  * จำกัดเวลารอ LLM (มิลลิวินาที) — เกินนี้ = fallback เป็น regex ทันที
@@ -42,34 +42,53 @@ const AFFECT_MAX_TOKENS = 1000;
 /** จำนวนรายการ cache ที่เก็บไว้ (LRU) */
 const CACHE_MAX = 100;
 
+/** กี่ข้อความแรกของแชทที่ส่งให้ LLM (จุดที่ผู้ใช้มักบอกเป้าหมาย) */
+const CTX_HEAD_MSGS = 3;
+
+/** กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM (จุดที่เห็นว่างานยังไม่เสร็จไหม) */
+const CTX_TAIL_MSGS = 12;
+
+/** งบตัวอักษรรวมของหน้าต่างประวัติที่ส่งให้ LLM */
+const CTX_TOTAL_CHARS = 6000;
+
 /** กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM เข้าใจบริบท */
 const RECENT_CTX_MSGS = 3;
 
-/** ตัดข้อความประวัติที่ส่งให้ LLM */
-const RECENT_CTX_CHARS = 200;
+/** ตัดข้อความประวัติที่ส่งให้ LLM (ต่อข้อความ) */
+const RECENT_CTX_CHARS = 400;
 
 /** ตัดข้อความใหม่ที่ส่งให้ LLM */
 const NEW_MSG_CHARS = 1000;
 
 /** system prompt — เหมือนกันทุกตัวอักษรกับฝั่ง Rust */
 const AFFECT_SYSTEM = `You are the "affect reader" of a coding assistant.
-Read the user's LAST message and classify it.
+Read the user's LAST message, using the chat history for context, and classify it.
 
 Return ONLY one JSON object (no prose, no markdown fence):
-{"tone":"neutral","hasRequest":false,"task":""}
+{"tone":"neutral","hasRequest":false,"task":"","goal":"","pending":[],"done":true}
 
 Fields:
 - "tone": one of neutral | frustrated | angry | confused | urgent | grateful
   — the emotion of the USER, not of you. neutral if the user is calm, polite, or just asking a question.
-- "hasRequest": true only if the message contains something the assistant can DO or ANSWER right now
+- "hasRequest": true if there is something the assistant can DO or ANSWER right now
   (edit/inspect code, run a command, write a file, explain something, answer a question).
-  false if the user is only venting, insulting, greeting, or reporting a problem without asking for anything.
 - "task": the concrete request, in the SAME language as the user, WITHOUT any insult or profanity.
   One short sentence. If "hasRequest" is false, use "".
+- "goal": the objective of this whole chat, in the SAME language as the user, WITHOUT profanity.
+  Look back through the chat history for the objective. If the latest messages report that it is
+  still not working yet, keep the SAME goal — do not invent a new one. Use "" if there is no goal yet.
+- "pending": the concrete things still left to do, as a short list of strings (max 5).
+  Include the goal itself when it is not finished yet. Use [] when everything is done.
+- "done": true only if the goal is fully achieved and nothing is left pending.
 
 Rules:
-- Insults and profanity are NOT requirements and MUST NOT appear in "task".
+- Insults and profanity are NOT requirements and MUST NOT appear in "task", "goal" or "pending".
 - If the message mixes an insult WITH a real request: "hasRequest"=true and "task"=ONLY the request.
+- IMPORTANT: if the chat has a goal and the user says the result is still not working
+  ("ยังทำงานไม่ได้", "ยังไม่ได้", "ยังพัง", "ก็มันเล่นไม่ได้", "ยังไม่เสร็จ") then the goal is NOT done:
+  set "hasRequest"=true, "task"=the goal, "done"=false and "pending"=[the goal].
+  Do NOT set hasRequest=false for such a message.
+- "hasRequest"=false ONLY for greetings, pure venting/insults, or thanks/acknowledgements.
 - Do not invent scope. Do not add politeness, apologies, or explanations.`;
 
 // ---------------------------------------------------------------------
@@ -166,7 +185,24 @@ function parseObject(jsonText) {
   // task — ไม่มี = ว่าง (ผู้เรียกจะ fallback ไปใช้ cleaned)
   const task = typeof v.task === "string" ? v.task.trim() : "";
 
-  return { tone, has_request: hasRequest, task };
+  // goal — ไม่มี = ว่าง (ข้อมูลเสริม → ไม่ทำให้ทั้งรอบล้ม)
+  const goal = typeof v.goal === "string" ? v.goal.trim() : "";
+
+  // pending — ไม่มี = ว่าง
+  const pending = Array.isArray(v.pending)
+    ? v.pending
+        .filter((x) => typeof x === "string")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0)
+        .slice(0, 5)
+    : [];
+
+  // done — ไม่มี = false
+  let done = false;
+  if (typeof v.done === "boolean") done = v.done;
+  else if (typeof v.done === "string") done = v.done.trim().toLowerCase() === "true";
+
+  return { tone, has_request: hasRequest, task, goal, pending, done };
 }
 
 /**
@@ -180,11 +216,42 @@ function parseLoose(text) {
   if (hasRequest !== "true" && hasRequest !== "false") return null;
   const tone = looseScalar(text, "tone");
   const task = looseString(text, "task") ?? "";
+  const goal = looseString(text, "goal") ?? "";
+  const pending = looseArray(text, "pending");
+  const doneRaw = looseScalar(text, "done");
   return {
     tone: tone == null ? TONE.Neutral : toneFromStr(tone),
     has_request: hasRequest === "true",
     task: String(task).trim(),
+    goal: String(goal).trim(),
+    pending,
+    done: doneRaw != null && String(doneRaw).trim().toLowerCase() === "true",
   };
+}
+
+/** อ่าน array ของ string หลัง `"key":[...]` (loose) — เก็บเฉพาะข้อความใน quote */
+function looseArray(text, key) {
+  const rest = looseAfterKey(text, key);
+  if (rest == null) return [];
+  const body = rest.trimStart().replace(/^:/, "").trimStart();
+  const open = body.indexOf("[");
+  if (open === -1) return [];
+  const inner = body.slice(open + 1);
+  const close = inner.indexOf("]");
+  if (close === -1) return [];
+  return inner
+    .slice(0, close)
+    .split(",")
+    .map((part) => {
+      let p = part.trim();
+      if (p.startsWith('"')) p = p.slice(1);
+      else if (p.startsWith("'")) p = p.slice(1);
+      if (p.endsWith('"')) p = p.slice(0, -1);
+      else if (p.endsWith("'")) p = p.slice(0, -1);
+      return p.trim();
+    })
+    .filter((s) => s.length > 0)
+    .slice(0, 5);
 }
 
 /** หาตำแหน่งหลัง key (รองรับ quote แบบ " หรือ ') → คืนข้อความที่เหลือ */
@@ -300,13 +367,14 @@ function clip(s, n) {
   return chars.slice(0, n).join("") + "…";
 }
 
-/** เนื้อหาฝั่ง user ของ request: ประวัติท้าย + ข้อความใหม่ */
-function buildUserContent(userText, recent = []) {
+/** เนื้อหาฝั่ง user ของ request: หัวแชท + ท้ายแชท + ข้อความใหม่ */
+function buildUserContent(userText, history = []) {
   let s = "RECENT CHAT (may be empty):\n";
-  if (!recent || recent.length === 0) {
+  const window = ctxWindow(history);
+  if (!window || window.length === 0) {
     s += "(none)\n";
   } else {
-    for (const [role, content] of recent.slice(-RECENT_CTX_MSGS)) {
+    for (const [role, content] of window) {
       s += `[${role}] ${clip(content, RECENT_CTX_CHARS)}\n`;
     }
   }
@@ -315,13 +383,33 @@ function buildUserContent(userText, recent = []) {
   return s;
 }
 
+/** เลือกข้อความที่ส่งให้ LLM — หัว 3 + ท้าย 12 (รวม ≤ CTX_TOTAL_CHARS) */
+function ctxWindow(history = []) {
+  const n = history.length;
+  const headEnd = Math.min(CTX_HEAD_MSGS, n);
+  const tailStart = Math.max(0, n - CTX_TAIL_MSGS);
+  const out = [];
+  for (let i = 0; i < headEnd; i++) out.push(history[i]);
+  for (let i = tailStart; i < n; i++) {
+    if (i < headEnd) continue;
+    out.push(history[i]);
+  }
+  let total = 0;
+  return out.filter(([, c]) => {
+    const len = [...String(c ?? "")].length;
+    if (total + len > CTX_TOTAL_CHARS && total > 0) return false;
+    total += len;
+    return true;
+  });
+}
+
 /** สร้าง body สำหรับเรียก LLM */
-function buildBody(model, userText, recent = []) {
+function buildBody(model, userText, history = []) {
   return {
     model,
     messages: [
       { role: "system", content: AFFECT_SYSTEM },
-      { role: "user", content: buildUserContent(userText, recent) },
+      { role: "user", content: buildUserContent(userText, history) },
     ],
     temperature: 0,
     max_tokens: AFFECT_MAX_TOKENS,
@@ -352,6 +440,10 @@ function merge(state, parsed) {
   } else {
     state.task = state.cleaned;
   }
+  // เป้าหมาย/งานค้างของแชท (รอบ #12) — มาจาก LLM ถ้ามี · goal ว่าง = ยังไม่มีเป้าหมายชัด
+  if (String(parsed.goal ?? "").trim()) state.goal = String(parsed.goal).trim();
+  state.pending = Array.isArray(parsed.pending) ? parsed.pending.slice() : [];
+  state.done = !!parsed.done;
   state.source = "llm";
   return state;
 }
@@ -367,21 +459,21 @@ function merge(state, parsed) {
  */
 async function analyze({
   userText,
-  recent = [],
+  history = [],
   model,
   baseUrl,
   apiKey,
   signal = null,
   timeoutMs = affectTimeoutMs(),
 } = {}) {
-  const key = cacheKey(userText, recent);
+  const key = cacheKey(userText, history);
   const hit = cacheGet(key);
   if (hit) return { ok: true, parsed: hit };
 
   if (!apiKey || !String(apiKey).trim()) return { ok: false, error: "no api key" };
   if (!model || !String(model).trim()) return { ok: false, error: "no model" };
 
-  const body = buildBody(model, userText, recent);
+  const body = buildBody(model, userText, history);
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
 
@@ -443,6 +535,9 @@ module.exports = {
   CACHE_MAX,
   RECENT_CTX_MSGS,
   RECENT_CTX_CHARS,
+  CTX_HEAD_MSGS,
+  CTX_TAIL_MSGS,
+  CTX_TOTAL_CHARS,
   NEW_MSG_CHARS,
   cacheKey,
   cacheGet,
@@ -453,6 +548,7 @@ module.exports = {
   balancedObjects,
   clip,
   buildUserContent,
+  ctxWindow,
   buildBody,
   merge,
   analyze,

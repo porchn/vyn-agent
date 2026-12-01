@@ -43,6 +43,8 @@ pub struct QueuedRun {
     pub spec_mode: bool,
     pub approved_plan: Option<agent::prompt::PlanInjection>,
     pub ws: Option<String>,
+    /// ชื่อโปรเจกต์ (ไว้แสดงในบล็อก == PROJECT == ตอนรัน)
+    pub ws_name: Option<String>,
     /// key ที่เลือกไว้สำหรับ run นี้ (key ของผู้ใช้ → key ของเครื่อง)
     pub api_key: Option<String>,
     /// ที่มาของ key (ไว้ log ให้ผู้ใช้รู้ว่าใช้ key ตัวไหน)
