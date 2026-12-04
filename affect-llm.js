@@ -46,10 +46,10 @@ const CACHE_MAX = 100;
 const CTX_HEAD_MSGS = 3;
 
 /** กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM (จุดที่เห็นว่างานยังไม่เสร็จไหม) */
-const CTX_TAIL_MSGS = 12;
+const CTX_TAIL_MSGS = 8;
 
 /** งบตัวอักษรรวมของหน้าต่างประวัติที่ส่งให้ LLM */
-const CTX_TOTAL_CHARS = 6000;
+const CTX_TOTAL_CHARS = 5000;
 
 /** กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM เข้าใจบริบท */
 const RECENT_CTX_MSGS = 3;
@@ -383,7 +383,7 @@ function buildUserContent(userText, history = []) {
   return s;
 }
 
-/** เลือกข้อความที่ส่งให้ LLM — หัว 3 + ท้าย 12 (รวม ≤ CTX_TOTAL_CHARS) */
+/** เลือกข้อความที่ส่งให้ LLM — หัว 3 + ท้าย 8 (รวม ≤ CTX_TOTAL_CHARS) */
 function ctxWindow(history = []) {
   const n = history.length;
   const headEnd = Math.min(CTX_HEAD_MSGS, n);

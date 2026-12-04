@@ -41,7 +41,14 @@ $include = @(
   # round 12 - agent context awareness (goal/pending + project block + file_read paging + loop guard)
   "test-tools.js",
   "docs\superpowers\specs\2026-11-28-agent-context-awareness-design.md",
-  "docs\superpowers\plans\2026-11-28-agent-context-awareness.md"
+  "docs\superpowers\plans\2026-11-28-agent-context-awareness.md",
+  # round 13 - per-project isolation (scope) + token diet
+  "test-playbook.js",
+  "test-evals.js",
+  "test-tier1.js",
+  "test-codemode.js",
+  "docs\superpowers\specs\2026-11-29-project-isolation-and-token-diet.md",
+  "docs\superpowers\plans\2026-11-29-project-isolation-and-token-diet.md"
 )
 
 $stage = Join-Path $env:TEMP "ta-zip-stage"

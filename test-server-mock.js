@@ -69,7 +69,7 @@ const SUB_SCRIPT = [
 ];
 // à¸‡à¸²à¸™à¸Šà¹‰à¸²: turn 0 à¸‚à¸­ tool â†’ à¸–à¹‰à¸² agent à¸¢à¸±à¸‡à¸§à¸´à¹ˆà¸‡à¸•à¹ˆà¸­à¸ˆà¸°à¸¢à¸´à¸‡ LLM à¸£à¸­à¸šà¸—à¸µà¹ˆ 2 (à¹ƒà¸Šà¹‰à¸—à¸”à¸ªà¸­à¸šà¸›à¸¸à¹ˆà¸¡ Stop)
 const SLOW_SCRIPT = [
-  llmResponse(null, [toolCall("get_datetime", {})]),
+  llmResponse(null, [toolCall("calculator", { expression: "1+1" })]),
   llmResponse("SHOULD NEVER REACH HERE"),
 ];
 // à¸‡à¸²à¸™à¸—à¸”à¸ªà¸­à¸šà¸¥à¸³à¸”à¸±à¸š tool: 2 tool call à¸žà¸£à¹‰à¸­à¸¡à¸à¸±à¸™ à¹‚à¸”à¸¢ id à¹€à¸£à¸µà¸¢à¸‡à¸•à¸²à¸¡à¸•à¸±à¸§à¸­à¸±à¸à¸©à¸£à¹à¸¢à¸à¸ˆà¸²à¸ index

@@ -128,6 +128,16 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 
 **เหลือใน idea bank:** 🔑 ลืมรหัสผ่าน (reset code / อีเมล — ผู้ใช้เลือกข้ามไว้ก่อน) · auto-compaction · hooks · permission matrix · git auto-commit boundary · `-p` headless · MCP client
 
+## 11. 🔒 แยก state ต่อโปรเจค + 🪙 token diet (รอบ 13) — ✅ (2026-11-29)
+- [x] 🔒 scope ต่อโปรเจค: `scope_key(root) = basename + md5(path)[0..8]` → `<data_dir>/projects/<scope>/` — AGENTS.md · memory · playbook (กฎที่เรียนรู้) · eval checklist **แยกกันจริง** (seed rule ยังอยู่ทุก scope)
+- [x] 📝 AGENTS.md 2 แหล่ง: ไฟล์จริงของโปรเจค (`<root>/AGENTS.md`) + ไฟล์ที่แอปเขียนผ่านปุ่ม 📝 (แยกต่อ scope · ไม่แตะ repo ผู้ใช้) + migration แบบครั้งเดียวทั้งระบบ (ของเดิมไม่หาย แต่ไม่รั่วข้ามโปรเจค)
+- [x] 📁 root ของ default workspace = `<data_dir>/general` (เดิม root = data dir ทั้งก้อน → agent เห็นไฟล์ทุกโปรเจค)
+- [x] 🪙 token diet: tool schema 2,262 → **1,016 tok** (ตัด `get_datetime` · ย่อ description) · system prompt แยก research/code · ตัด `Active project workspace` · `== PROJECT ==` 40→20 ไฟล์ · `file_read` 20,000→**8,000**/หน้า · trim tool 300→200 · หน้าต่าง AFFECT ท้าย 12→8
+- [x] 🧪 เทส: cargo 159 · JS 13 ชุด · parity-check (tool description ทุกตัว + ค่าคงที่ + scope) · verify-round13 บนแอปจริง **ผ่าน 34/34**
+- [x] 📊 วัดจริงบนแอป: step-1 input **1,902 tok** (ไม่มี session focus) / **2,157 tok** (มี) เทียบเดิม ~3,951 · `file_read` หน้าแรก 8,000 ตัวอักษร · รันจริงในโปรเจค B อ่านไฟล์ของ B ได้และไม่เห็นกฎของ A
+
+**เหลือใน idea bank:** benchmark 20 งานจริง · SQLite hybrid DB · multi-user auth เต็มรูปแบบ · CI + code signing · ติดตั้ง Docker sandbox ให้ `run_command` ใช้ได้จริง
+
 ---
 **ลำดับทำที่แนะนำ:** ~~วงจร 1 MVP → เทส mock → ให้ user ทดสอบจริง → วงจร 2 → Code Mode → วงจร 3~~ **ครบทั้ง 3 วงจรแล้ว (v14)** — วงจรต่อไป:
 **กติกากลาง:** ทุก feature ใหม่ต้องตอบได้ว่า "ช่วยโมเดลธรรมดาเก่งขึ้นได้อย่างไร และกิน token เพิ่มเท่าไหร่"

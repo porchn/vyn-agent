@@ -115,7 +115,11 @@ export default function App() {
           )}
         </div>
       </main>
-      <Drawer panel={drawer} onClose={() => setDrawer(null)} />
+      <Drawer
+        panel={drawer}
+        onClose={() => setDrawer(null)}
+        ws={store.sessionWorkspaceId(state.currentSessionId)}
+      />
       <WorkspaceDialog state={state} />
       <ProjectPicker state={state} />
       <AccountDialog state={state} />

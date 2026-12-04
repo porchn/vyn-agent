@@ -14,6 +14,7 @@
 //!    agent-events.jsonl    append-only, 1 event ต่อบรรทัด
 
 use crate::error::{AppError, Result};
+use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -162,6 +163,40 @@ pub struct MemoryEntry {
 }
 
 // ---------------------------------------------------------------------
+// PROJECT SCOPE (รอบ #13) — state ของแต่ละโปรเจคแยกกัน
+// ---------------------------------------------------------------------
+
+/// scope key ของโปรเจคจาก root dir — ต้องตรงกับ scopeKey ใน JS (parity)
+/// = ชื่อโฟลเดอร์ (sanitize) + "-" + md5(root)[0..8]
+///
+/// ⚠️ ใช้ path ดิบ (ไม่ canonicalize) เพื่อให้ Rust/JS ได้ค่าเดียวกัน
+pub fn scope_key(root: &Path) -> String {
+    let norm = root.to_string_lossy().replace('\\', "/");
+    let norm = norm.trim_end_matches('/').to_string();
+    let raw = norm.rsplit('/').next().unwrap_or("project").to_lowercase();
+    let base: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = base.trim_matches('-').to_string();
+    let base = if base.is_empty() {
+        "project".to_string()
+    } else {
+        base
+    };
+    let mut hasher = Md5::new();
+    hasher.update(norm.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    format!("{base}-{}", &digest[..8])
+}
+
+// ---------------------------------------------------------------------
 // event log (jsonl)
 // ---------------------------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +340,220 @@ impl Store {
         self.write_json(".agent_memory.json", &list)
     }
 
+    // ---- PROJECT SCOPE (รอบ #13) ----
+    // memory / playbook / evals / AGENTS.md ของแต่ละโปรเจคแยกกัน
+    // → agent ที่อยู่โปรเจค A ไม่เห็น (และไม่เรียนรู้จาก) โปรเจค B
+
+    /// โฟลเดอร์เก็บ state ของโปรเจค (projects/<scope_key>/)
+    pub fn scope_dir(&self, root: &Path) -> PathBuf {
+        self.dir.join("projects").join(scope_key(root))
+    }
+
+    fn scope_path(&self, root: &Path, name: &str) -> PathBuf {
+        self.scope_dir(root).join(name)
+    }
+
+    fn read_scope_json<T: for<'de> Deserialize<'de>>(&self, root: &Path, name: &str) -> Option<T> {
+        let raw = std::fs::read_to_string(self.scope_path(root, name)).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    fn write_scope_json<T: Serialize>(&self, root: &Path, name: &str, value: &T) -> Result<()> {
+        let p = self.scope_path(root, name);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        let body = serde_json::to_string_pretty(value)?;
+        std::fs::write(p, body)?;
+        Ok(())
+    }
+
+    /// memory ของโปรเจคนี้ (ไม่มี = ว่าง)
+    pub fn load_memory_for(&self, root: &Path) -> Vec<MemoryEntry> {
+        self.read_scope_json::<Vec<MemoryEntry>>(root, ".agent_memory.json")
+            .unwrap_or_default()
+    }
+
+    pub fn save_memory_for(&self, root: &Path, list: &[MemoryEntry]) -> Result<()> {
+        self.write_scope_json(root, ".agent_memory.json", &list)
+    }
+
+    /// evals ของโปรเจคนี้
+    pub fn load_evals_for(&self, root: &Path) -> Vec<EvalEntry> {
+        self.read_scope_json::<Vec<EvalEntry>>(root, "agent_evals.json")
+            .unwrap_or_default()
+    }
+
+    pub fn save_evals_for(&self, root: &Path, list: &[EvalEntry]) -> Result<()> {
+        self.write_scope_json(root, "agent_evals.json", &list)
+    }
+
+    /// playbook ของโปรเจคนี้ = seed rule (global · provider/web ทั่วไป) + กฎที่เรียนรู้ในโปรเจคนี้
+    pub fn load_playbook_for(&self, root: &Path) -> PlaybookFile {
+        let seeds: Vec<Rule> = self
+            .load_playbook()
+            .rules
+            .into_iter()
+            .filter(|r| r.id.starts_with("seed-"))
+            .collect();
+        let own = self
+            .read_scope_json::<PlaybookFile>(root, "agent_playbook.json")
+            .unwrap_or(PlaybookFile {
+                rules: Vec::new(),
+                cap: Some(50),
+            });
+        let mut rules = seeds;
+        rules.extend(own.rules);
+        PlaybookFile {
+            rules,
+            cap: Some(50),
+        }
+    }
+
+    /// บันทึกกฎที่เรียนรู้ → ของโปรเจคนี้เท่านั้น (seed rule อยู่ไฟล์ global)
+    pub fn save_playbook_rules_for(&self, root: &Path, file: &PlaybookFile) -> Result<()> {
+        let own: Vec<Rule> = file
+            .rules
+            .iter()
+            .filter(|r| !r.id.starts_with("seed-"))
+            .cloned()
+            .collect();
+        self.write_scope_json(
+            root,
+            "agent_playbook.json",
+            &PlaybookFile {
+                rules: own,
+                cap: Some(50),
+            },
+        )
+    }
+
+    /// กฎที่แอปเขียนไว้ของโปรเจคนี้ (ไฟล์ใน scope) — ของแก้ได้ใน UI
+    pub fn read_scope_agents_rules(&self, root: &Path) -> Option<String> {
+        let raw = std::fs::read_to_string(self.scope_path(root, "AGENTS.md")).ok()?;
+        let t: String = raw.trim().chars().take(30_000).collect();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    }
+
+    /// กฎของโปรเจคจริง (`<root>/AGENTS.md` — มาตรฐาน Claude Code/Cursor) — อ่านอย่างเดียว
+    pub fn read_project_agents_rules(&self, root: &Path) -> Option<String> {
+        let raw = std::fs::read_to_string(root.join("AGENTS.md")).ok()?;
+        let t: String = raw.trim().chars().take(30_000).collect();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    }
+
+    /// กฎของโปรเจค = `<root>/AGENTS.md` (กฎของโปรเจคจริง) + ไฟล์ที่แอปเขียนไว้ใน scope
+    pub fn read_agents_rules_for(&self, root: &Path) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        for (label, raw) in [
+            ("project", self.read_project_agents_rules(root)),
+            ("app", self.read_scope_agents_rules(root)),
+        ] {
+            let Some(t) = raw else { continue };
+            parts.push(format!("# {label} rules\n{t}"));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(parts.join("\n\n"))
+    }
+
+    /// เขียนกฎที่บันทึกในแอป → ของโปรเจคนี้ (ไม่แตะ repo ของผู้ใช้)
+    pub fn write_agents_rules_for(&self, root: &Path, content: &str) -> Result<()> {
+        let trimmed: String = content.chars().take(30_000).collect();
+        let p = self.scope_path(root, "AGENTS.md");
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::write(p, trimmed)?;
+        Ok(())
+    }
+
+    /// ย้าย state แบบ global (เดิม) เข้า scope ของโปรเจค — **ครั้งเดียวทั้งระบบ**
+    /// (AGENTS.md เดิม + กฎที่เรียนรู้ไว้ใน playbook เดิม → scope ที่ย้ายครั้งแรก)
+    /// จากนั้นไม่มี scope ไหนอ่านไฟล์ global อีก → กฎของโปรเจคเดียวไม่รั่วไปทุกโปรเจค
+    /// (ไฟล์เดิมไม่ถูกลบ — ยังกู้คืนได้)
+    pub fn migrate_legacy_scope_state(&self, root: &Path) -> bool {
+        let projects = self.dir.join("projects");
+        let marker = projects.join("_legacy_migrated");
+        if marker.exists() {
+            return false;
+        }
+        let mut moved = false;
+
+        // 1) AGENTS.md เดิม (กฎที่ผู้ใช้เขียนไว้ทั้งแอป)
+        if let Ok(raw) = std::fs::read_to_string(self.dir.join("AGENTS.md")) {
+            if !raw.trim().is_empty() {
+                let target = self.scope_path(root, "AGENTS.md");
+                if !target.exists() {
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent).ok();
+                    }
+                    if std::fs::write(&target, raw).is_ok() {
+                        moved = true;
+                    }
+                }
+            }
+        }
+
+        // 2) กฎที่เรียนรู้ไว้ใน playbook เดิม (ไม่ใช่ seed) → scope นี้
+        let learned: Vec<Rule> = self
+            .load_playbook()
+            .rules
+            .into_iter()
+            .filter(|r| !r.id.starts_with("seed-"))
+            .collect();
+        if !learned.is_empty() {
+            let mut own = self
+                .read_scope_json::<PlaybookFile>(root, "agent_playbook.json")
+                .unwrap_or(PlaybookFile {
+                    rules: Vec::new(),
+                    cap: Some(50),
+                });
+            for r in learned {
+                if !own.rules.iter().any(|x| x.id == r.id) {
+                    own.rules.push(r);
+                }
+            }
+            if let Some(parent) = self.scope_dir(root).parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
+            if self
+                .write_scope_json(root, "agent_playbook.json", &own)
+                .is_ok()
+            {
+                moved = true;
+            }
+        }
+
+        // 3) memory แบบ global (เดิม) → scope นี้
+        let legacy_mem = self.load_memory();
+        if !legacy_mem.is_empty() {
+            let mut own = self.load_memory_for(root);
+            for m in legacy_mem {
+                if !own.iter().any(|x| x.key == m.key) {
+                    own.push(m);
+                }
+            }
+            if self.save_memory_for(root, &own).is_ok() {
+                moved = true;
+            }
+        }
+
+        // ทำเครื่องหมายว่า migrate แล้ว (ครั้งเดียวทั้งระบบ) → scope อื่นไม่รับ state global อีก
+        let _ = std::fs::create_dir_all(&projects);
+        let _ = std::fs::write(&marker, scope_key(root));
+        moved
+    }
+
     // ---- event log (append-only) ----
     pub fn append_event(&self, ev: &RunEvent) -> Result<()> {
         let line = serde_json::to_string(ev)?;
@@ -432,4 +681,226 @@ pub fn read_preview(path: &Path, max_bytes: usize) -> Result<String> {
         return Err(AppError::msg(format!("ไฟล์ใหญ่เกิน {} KB", max_bytes / 1024)));
     }
     Ok(std::fs::read_to_string(path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_store(tag: &str) -> (Store, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "ta-scope-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (Store::new(dir.clone()), dir)
+    }
+
+    #[test]
+    fn scope_key_is_stable_and_differs_per_project() {
+        let a = scope_key(Path::new("D:/Github/Game-Core-Engine"));
+        let b = scope_key(Path::new("D:/Github/Game-Core-Engine"));
+        let c = scope_key(Path::new("D:/Github/m-agent"));
+        assert_eq!(a, b, "ต้องนิ่ง");
+        assert_ne!(a, c, "คนละโปรเจคต้องได้คนละ scope");
+        assert!(a.starts_with("game-core-engine-"), "{a}");
+        assert_eq!(a.len(), "game-core-engine-".len() + 8, "{a}");
+    }
+
+    #[test]
+    fn scope_key_normalizes_separators_and_case() {
+        let a = scope_key(Path::new("D:/Github/Game-Core-Engine"));
+        let b = scope_key(Path::new("D:\\Github\\Game-Core-Engine"));
+        assert_eq!(a, b, "เส้นทางคนละแบบต้องได้ scope เดียวกัน: {a} vs {b}");
+    }
+
+    #[test]
+    fn memory_is_isolated_per_project() {
+        let (store, dir) = tmp_store("mem");
+        let p1 = dir.join("p1");
+        let p2 = dir.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+
+        store
+            .save_memory_for(
+                &p1,
+                &[MemoryEntry {
+                    key: "a".into(),
+                    note: "ของโปรเจค 1".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(store.load_memory_for(&p1).len(), 1);
+        assert!(
+            store.load_memory_for(&p2).is_empty(),
+            "โปรเจค 2 ต้องไม่เห็น memory ของโปรเจค 1"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn playbook_keeps_seed_rules_global_and_learned_rules_per_project() {
+        let (store, dir) = tmp_store("pb");
+        let p1 = dir.join("p1");
+        let p2 = dir.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        store
+            .save_playbook(&PlaybookFile {
+                rules: vec![Rule {
+                    id: "seed-402".into(),
+                    tag: "web".into(),
+                    rule: "seed rule".into(),
+                    usage_count: 1,
+                    last_seen: 0,
+                    created: 0,
+                }],
+                cap: Some(50),
+            })
+            .unwrap();
+
+        let learned = PlaybookFile {
+            rules: vec![Rule {
+                id: "r-learned1".into(),
+                tag: "tools".into(),
+                rule: "กฎที่เรียนรู้ในโปรเจค 1".into(),
+                usage_count: 1,
+                last_seen: 0,
+                created: 0,
+            }],
+            cap: Some(50),
+        };
+        store.save_playbook_rules_for(&p1, &learned).unwrap();
+
+        let v1 = store.load_playbook_for(&p1);
+        assert!(
+            v1.rules.iter().any(|r| r.id == "seed-402"),
+            "seed ต้องอยู่ทุก scope"
+        );
+        assert!(
+            v1.rules.iter().any(|r| r.id == "r-learned1"),
+            "{:?}",
+            v1.rules
+        );
+
+        let v2 = store.load_playbook_for(&p2);
+        assert!(
+            v2.rules.iter().any(|r| r.id == "seed-402"),
+            "seed ต้องอยู่ทุก scope"
+        );
+        assert!(
+            !v2.rules.iter().any(|r| r.id == "r-learned1"),
+            "กฎที่เรียนรู้ต้องไม่ข้ามโปรเจค: {:?}",
+            v2.rules
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_memory_moves_to_first_scope_only() {
+        let (store, dir) = tmp_store("migmem");
+        let p1 = dir.join("p1");
+        let p2 = dir.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        store
+            .save_memory(&[MemoryEntry {
+                key: "old".into(),
+                note: "memory เดิม".into(),
+            }])
+            .unwrap();
+
+        assert!(store.migrate_legacy_scope_state(&p1));
+        assert!(!store.migrate_legacy_scope_state(&p2));
+
+        let m1 = store.load_memory_for(&p1);
+        assert!(m1.iter().any(|m| m.key == "old"), "{:?}", m1);
+        let m2 = store.load_memory_for(&p2);
+        assert!(
+            !m2.iter().any(|m| m.key == "old"),
+            "memory เดิมต้องไม่รั่วไป scope อื่น: {:?}",
+            m2
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn agents_rules_are_per_project_and_migrate_once() {
+        let (store, dir) = tmp_store("ag");
+        let p1 = dir.join("p1");
+        let p2 = dir.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        std::fs::write(p1.join("AGENTS.md"), "กฎของโปรเจค 1").unwrap();
+
+        // legacy global AGENTS.md
+        std::fs::write(store.dir.join("AGENTS.md"), "กฎแบบ global เดิม").unwrap();
+
+        // migration: ครั้งแรกของระบบได้กฎเดิมมา (แต่ไม่รั่วไป scope อื่น)
+        assert!(store.migrate_legacy_scope_state(&p1));
+        assert!(!store.migrate_legacy_scope_state(&p2), "ย้ายได้ครั้งเดียวทั้งระบบ");
+
+        let r1 = store.read_agents_rules_for(&p1).expect("rules");
+        assert!(r1.contains("กฎของโปรเจค 1"), "{r1}");
+        assert!(r1.contains("กฎแบบ global เดิม"), "{r1}");
+
+        let r2 = store.read_agents_rules_for(&p2).unwrap_or_default();
+        assert!(
+            !r2.contains("กฎแบบ global เดิม"),
+            "กฎ global ต้องไม่รั่วไปโปรเจคอื่น: {r2}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_learned_rules_move_to_first_scope_only() {
+        let (store, dir) = tmp_store("mig");
+        let p1 = dir.join("p1");
+        let p2 = dir.join("p2");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::create_dir_all(&p2).unwrap();
+        store
+            .save_playbook(&PlaybookFile {
+                rules: vec![
+                    Rule {
+                        id: "seed-1".into(),
+                        tag: "web".into(),
+                        rule: "seed".into(),
+                        usage_count: 1,
+                        last_seen: 0,
+                        created: 0,
+                    },
+                    Rule {
+                        id: "r-old".into(),
+                        tag: "tools".into(),
+                        rule: "กฎที่เรียนรู้ไว้เดิม".into(),
+                        usage_count: 1,
+                        last_seen: 0,
+                        created: 0,
+                    },
+                ],
+                cap: Some(50),
+            })
+            .unwrap();
+
+        assert!(store.migrate_legacy_scope_state(&p1));
+        assert!(!store.migrate_legacy_scope_state(&p2));
+
+        let v1 = store.load_playbook_for(&p1);
+        assert!(v1.rules.iter().any(|r| r.id == "r-old"), "{:?}", v1.rules);
+        let v2 = store.load_playbook_for(&p2);
+        assert!(
+            !v2.rules.iter().any(|r| r.id == "r-old"),
+            "กฎที่เรียนรู้เดิมต้องไม่รั่วไป scope อื่น: {:?}",
+            v2.rules
+        );
+        assert!(
+            v2.rules.iter().any(|r| r.id == "seed-1"),
+            "seed ต้องอยู่ทุก scope"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

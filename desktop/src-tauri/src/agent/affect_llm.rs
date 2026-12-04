@@ -46,10 +46,10 @@ pub const CACHE_MAX: usize = 100;
 pub const CTX_HEAD_MSGS: usize = 3;
 
 /// กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM (จุดที่เห็นว่างานยังไม่เสร็จไหม)
-pub const CTX_TAIL_MSGS: usize = 12;
+pub const CTX_TAIL_MSGS: usize = 8;
 
 /// งบตัวอักษรรวมของหน้าต่างประวัติที่ส่งให้ LLM
-pub const CTX_TOTAL_CHARS: usize = 6_000;
+pub const CTX_TOTAL_CHARS: usize = 5_000;
 
 /// กี่ข้อความท้ายสุดของแชทที่ส่งให้ LLM เข้าใจบริบท
 pub const RECENT_CTX_MSGS: usize = 3;
@@ -427,7 +427,7 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// เนื้อหาฝั่ง user ของ request: หัวแชท + ท้ายแชท + ข้อความใหม่
-/// หัว 3 + ท้าย 12 (รวม ≤ 6,000 ตัวอักษร) — เห็นทั้งจุดเริ่มและจุดล่าสุด
+/// หัว 3 + ท้าย 8 (รวม ≤ 5,000 ตัวอักษร) — เห็นทั้งจุดเริ่มและจุดล่าสุด
 pub fn build_user_content(user_text: &str, history: &[(String, String)]) -> String {
     let mut s = String::from("RECENT CHAT (may be empty):\n");
     let window = ctx_window(history);
@@ -443,7 +443,7 @@ pub fn build_user_content(user_text: &str, history: &[(String, String)]) -> Stri
     s
 }
 
-/// เลือกข้อความที่ส่งให้ LLM — หัว 3 + ท้าย 12 (รวม ≤ CTX_TOTAL_CHARS)
+/// เลือกข้อความที่ส่งให้ LLM — หัว 3 + ท้าย 8 (รวม ≤ CTX_TOTAL_CHARS)
 pub fn ctx_window(history: &[(String, String)]) -> Vec<(String, String)> {
     let n = history.len();
     let head_end = CTX_HEAD_MSGS.min(n);

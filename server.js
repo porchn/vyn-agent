@@ -16,7 +16,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { safePathInRoot } = require("./security-guards.js");
 const { readWorkspaceFile, writeWorkspaceFile } = require("./workspace-files.js");
-const { CONFIG, agentLoop, getApiKey, playbookSummary, evalSummary, loadSkills, loadAgentsRules, AGENTS_FILE, loadPlan, loadCkpts, restoreCheckpoint, diffCheckpoint } = require("./research-agent.js");
+const { CONFIG, agentLoop, getApiKey, playbookSummary, evalSummary, loadSkills, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, AGENTS_FILE, loadPlan, loadCkpts, restoreCheckpoint, diffCheckpoint } = require("./research-agent.js");
 
 const PORT = Number(process.env.AGENT_PORT) || 8787;
 const ANSI_RE = /\x1b\[[0-9;]*m/g; // ลบสี ANSI ก่อนส่งไปหน้าเว็บ
@@ -128,6 +128,23 @@ function saveWorkspaces(list) { saveJson(WS_FILE, list); }
 function findWs(id) {
   const list = loadWorkspaces();
   return list.find((w) => w.id === id) || list.find((w) => w.id === rootWsId) || list[0];
+}
+// path ของ request โดยไม่เอา query string (รอบ #13: route บางตัวรับ ?ws=<id>)
+function apiPath(req) {
+  const u = String(req.url || "");
+  const i = u.indexOf("?");
+  return i >= 0 ? u.slice(0, i) : u;
+}
+// root ของโปรเจคจาก ?ws=<id> (ไม่ระบุ = workspace หลัก) — state แยกต่อโปรเจคผูกกับ root นี้
+function wsRootOf(req, wsId) {
+  let id = wsId;
+  if (id == null) {
+    const u = String(req.url || "");
+    const i = u.indexOf("?");
+    if (i >= 0) id = new URLSearchParams(u.slice(i + 1)).get("ws");
+  }
+  const ws = findWs(id || "");
+  return ws && ws.dir ? path.resolve(ws.dir) : __dirname;
 }
 function workspaceById(id) {
   return loadWorkspaces().find((w) => w.id === id) || null;
@@ -408,10 +425,10 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // ---- Circuit 1: playbook ที่ agent เรียนรู้จาก run ที่ล้มเหลว ----
-  if (req.method === "GET" && req.url === "/api/playbook") {
+  // ---- Circuit 1: playbook ที่ agent เรียนรู้จาก run ที่ล้มเหลว (แยกต่อโปรเจค — รอบ #13) ----
+  if (req.method === "GET" && apiPath(req) === "/api/playbook") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(playbookSummary()));
+    return res.end(JSON.stringify(playbookSummary(wsRootOf(req))));
   }
 
   // ---- Circuit 2: tool library (custom tools ที่ agent สร้างเอง) ----
@@ -420,25 +437,26 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ tools: loadSkills() }));
   }
 
-  // ---- Circuit 3: eval checklists ที่ agent เก็บจากงานที่สำเร็จ ----
-  if (req.method === "GET" && req.url === "/api/evals") {
+  // ---- Circuit 3: eval checklists ที่ agent เก็บจากงานที่สำเร็จ (แยกต่อโปรเจค) ----
+  if (req.method === "GET" && apiPath(req) === "/api/evals") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify(evalSummary()));
+    return res.end(JSON.stringify(evalSummary(wsRootOf(req))));
   }
 
-  // ---- Tier 1: AGENTS.md (กฎของผู้ใช้), แผน, checkpoints ----
-  if (req.method === "GET" && req.url === "/api/agents") {
+  // ---- Tier 1: AGENTS.md (กฎของผู้ใช้ — แยกต่อโปรเจค), แผน, checkpoints ----
+  if (req.method === "GET" && apiPath(req) === "/api/agents") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ content: loadAgentsRules() }));
+    return res.end(JSON.stringify(agentsRulesFor(wsRootOf(req))));
   }
-  if (req.method === "POST" && req.url === "/api/agents") {
+  if (req.method === "POST" && apiPath(req) === "/api/agents") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 40000) req.destroy(); });
     req.on("end", () => {
       try {
-        const { content } = JSON.parse(body);
+        const { content, ws } = JSON.parse(body);
         if (typeof content !== "string") throw new Error("content required");
-        fs.writeFileSync(AGENTS_FILE, content.slice(0, 30000), "utf8"); // cap ~7500 tok
+        const root = wsRootOf(req, ws);
+        writeAgentsRulesFor(root, content); // cap 30,000 ตัวอักษร
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, bytes: content.slice(0, 30000).length }));
       } catch (e) {

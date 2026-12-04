@@ -20,6 +20,9 @@ process.env.AGENT_PLAYBOOK_FILE = path.join(tmp, "playbook.json");
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
 process.env.AGENT_SKILLS_FILE = path.join(tmp, "skills", "index.json");
+// รอบ #13 — state ต่อ scope (AGENTS.md/memory/playbook) แยกตามโปรเจค → เก็บไว้ใน tmp
+// ไม่งั้น test จะเขียน projects/<scope>/ ลง repo ตัวจริง
+process.env.AGENT_SCOPE_DIR = path.join(tmp, "projects");
 
 const ra = require("./research-agent.js");
 

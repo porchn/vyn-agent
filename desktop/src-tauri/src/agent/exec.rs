@@ -65,10 +65,10 @@ pub fn repeat_warning(tool: &str, path: &str, count: u32) -> String {
     )
 }
 
-/// รายการไฟล์/โฟลเดอร์ระดับบนของโปรเจกต์ (สูงสุด 40 รายการ) — ใช้ทำบล็อก == PROJECT ==
+/// รายการไฟล์/โฟลเดอร์ระดับบนของโปรเจกต์ (สูงสุด 20 รายการ) — ใช้ทำบล็อก == PROJECT ==
 /// ⚠️ parity: คู่กับ listRootEntries ใน research-agent.js (ตัวกรองเหมือนกันทุกข้อ)
 pub fn list_root_entries(root: &Path) -> Vec<String> {
-    const MAX: usize = 40;
+    const MAX: usize = 20;
     let Ok(read) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -247,7 +247,6 @@ pub async fn run_tool(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String>
     match name {
         "web_fetch" => tool_web_fetch(args, ctx).await,
         "web_search" => tool_web_search(args, ctx).await,
-        "get_datetime" => Ok(tool_get_datetime()),
         "calculator" => tool_calculator(args),
         "js_eval" => tool_js_eval(args, ctx).await,
         "file_list" => tool_file_list(args, ctx),
@@ -272,20 +271,6 @@ pub async fn run_tool(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String>
             Err(AppError::msg(format!("Unknown tool: {name}")))
         }
     }
-}
-
-// ---------------------------------------------------------------------
-// TOOL: get_datetime
-// ---------------------------------------------------------------------
-fn tool_get_datetime() -> String {
-    let now = chrono::Utc::now();
-    let local = now.with_timezone(&chrono::Local);
-    format!(
-        "ISO: {} | Local: {} | Timezone: {}",
-        now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        local.format("%Y-%m-%d %H:%M:%S"),
-        local.format("%Z")
-    )
 }
 
 // ---------------------------------------------------------------------
@@ -419,9 +404,9 @@ async fn tool_js_eval(args: &Value, ctx: &ToolCtx) -> Result<String> {
 }
 
 /// จำนวนตัวอักษรที่ file_read อ่านได้ต่อครั้ง (default)
-pub const FILE_READ_CHARS: usize = 20_000;
+pub const FILE_READ_CHARS: usize = 8_000;
 /// เพดานสูงสุดต่อครั้ง (ไม่เกินนี้ ไม่ว่าจะขอเท่าไร)
-pub const FILE_READ_CHARS_MAX: usize = 40_000;
+pub const FILE_READ_CHARS_MAX: usize = 16_000;
 
 // ---------------------------------------------------------------------
 // TOOL: file_list / file_read / file_write
@@ -876,7 +861,7 @@ fn tool_memory_save(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let key: String = key.chars().take(60).collect();
     let note: String = note.chars().take(1000).collect();
 
-    let mut list = ctx.store.load_memory();
+    let mut list = ctx.store.load_memory_for(&ctx.root);
     list.retain(|m| m.key != key);
     list.push(MemoryEntry {
         key: key.clone(),
@@ -885,7 +870,7 @@ fn tool_memory_save(args: &Value, ctx: &ToolCtx) -> Result<String> {
     if list.len() > 50 {
         list.drain(0..list.len() - 50);
     }
-    ctx.store.save_memory(&list)?;
+    ctx.store.save_memory_for(&ctx.root, &list)?;
     Ok(format!(
         "Saved memory \"{key}\" ({} notes total)",
         list.len()
@@ -898,7 +883,7 @@ fn tool_memory_recall(args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Err(AppError::msg("query required"));
     }
     let words: Vec<&str> = q.split_whitespace().filter(|w| !w.is_empty()).collect();
-    let all = ctx.store.load_memory();
+    let all = ctx.store.load_memory_for(&ctx.root);
     let hits: Vec<&MemoryEntry> = all
         .iter()
         .filter(|m| {
@@ -1211,6 +1196,22 @@ mod tests {
         assert!(w.contains("reports/index.html"), "{w}");
         assert!(w.contains("Change your approach"), "{w}");
         assert!(repeat_warning("file_read", "reports/index.html", 2).is_empty());
+    }
+
+    /// รอบ #13: งบโทเคนลดลง — file_read หน้าเล็กลง + รายการไฟล์ระดับบนเหลือ 20
+    #[test]
+    fn token_diet_limits_match_js() {
+        assert_eq!(FILE_READ_CHARS, 8_000);
+        assert_eq!(FILE_READ_CHARS_MAX, 16_000);
+        let dir = std::env::temp_dir().join(format!("ta-lre20-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..30 {
+            std::fs::write(dir.join(format!("f{i:02}.txt")), "x").unwrap();
+        }
+        let names = list_root_entries(&dir);
+        assert_eq!(names.len(), 20, "รายการระดับบนต้องไม่เกิน 20");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

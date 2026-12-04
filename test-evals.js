@@ -13,9 +13,14 @@ process.env.AGENT_EVENTS_FILE = path.join(os.tmpdir(), "eval-test-events.jsonl")
 process.env.AGENT_PLAYBOOK_FILE = path.join(os.tmpdir(), "eval-test-playbook.json");
 process.env.AGENT_EVALS_FILE = path.join(os.tmpdir(), "eval-test-evals.json");
 process.env.AGENT_SKILLS_FILE = path.join(os.tmpdir(), "eval-test-skills.json");
+// รอบ #13: eval แยกต่อ scope ของโปรเจค → ชี้ scope dir ไปที่ tmp
+const SCOPE_DIR = path.join(os.tmpdir(), "eval-test-projects");
+process.env.AGENT_SCOPE_DIR = SCOPE_DIR;
+const ROOT = os.tmpdir(); // root ของ "โปรเจค" ใน test นี้
+try { fs.rmSync(SCOPE_DIR, { recursive: true, force: true }); } catch {}
 try { fs.unlinkSync(process.env.AGENT_EVALS_FILE); } catch {}
 
-const { CONFIG, agentLoop, evalSummary, loadEvals } = require("./research-agent.js");
+const { CONFIG, agentLoop, evalSummary, loadEvalsFor } = require("./research-agent.js");
 CONFIG.apiKey = "mock";
 
 // ---- mock world: task "well ทำงาน 3 step" → tool×2 → final; eval-reflector ตอบ format จริง ----
@@ -67,9 +72,9 @@ const waitLearned = () => Promise.race([require("./research-agent.js").whenLearn
 
 (async () => {
   // ข้อ 1+2: run สำเร็จ ≥3 steps → eval เก็บ + reflector ครั้งเดียว
-  await agentLoop("SUCCESS REPORT TASK: สร้าง dashboard report daily", { depth: 0 });
+  await agentLoop("SUCCESS REPORT TASK: สร้าง dashboard report daily", { depth: 0, root: ROOT });
   await waitLearned();
-  const evals = loadEvals();
+  const evals = loadEvalsFor(ROOT);
   check("1 run สำเร็จ ≥3 steps สร้าง eval จริง", evals.length === 1, "evals=" + evals.length);
   check("1a eval มี keywords+check ครบ format", evals[0] && evals[0].keywords.includes("dashboard") && evals[0].check.length === 3,
     evals[0] ? JSON.stringify(evals[0].keywords) + " / " + evals[0].check.length : "none");
@@ -88,34 +93,34 @@ const waitLearned = () => Promise.race([require("./research-agent.js").whenLearn
     } catch {}
     return r;
   };
-  await agentLoop("สร้าง dashboard report daily อีกรอบ", { depth: 0 });
+  await agentLoop("สร้าง dashboard report daily อีกรอบ", { depth: 0, root: ROOT });
   await waitLearned();
   global.fetch = orig;
   check("3 งานคล้ายกัน system prompt ได้ Eval hints", injected);
 
   // ข้อ 4: dedupe — งานคล้ายมากซ้ำ → bump ไม่ new
-  await agentLoop("SUCCESS REPORT TASK อีกครั้ง dashboard", { depth: 0 });
+  await agentLoop("SUCCESS REPORT TASK อีกครั้ง dashboard", { depth: 0, root: ROOT });
   await waitLearned();
-  const after = loadEvals();
+  const after = loadEvalsFor(ROOT);
   check("4 dedupe งานคล้ายซ้ำ → bump ×2 ไม่เพิ่ม entry", after.length === 1 && after[0].usageCount === 2,
     `evals=${after.length} usage=${after[0] && after[0].usageCount}`);
 
   // ข้อ 5: run สั้น (1 step) ไม่เข้าเงื่อนไข → ไม่สร้าง eval ใหม่
   llmCalls.length = 0;
-  await agentLoop("SHORT ERR RUN", { depth: 0 });
+  await agentLoop("SHORT ERR RUN", { depth: 0, root: ROOT });
   await waitLearned();
-  check("5 run <3 steps ไม่บันทึก eval", llmCalls.filter((c) => c.kind === "eval").length === 0 && loadEvals().length === 1,
+  check("5 run <3 steps ไม่บันทึก eval", llmCalls.filter((c) => c.kind === "eval").length === 0 && loadEvalsFor(ROOT).length === 1,
     "eval calls=" + llmCalls.filter((c) => c.kind === "eval").length);
   // ข้อ 5b: AGENT_NO_EVALS — off switch ปิดจริง
   process.env.AGENT_NO_EVALS = "1";
   llmCalls.length = 0;
-  await agentLoop("SUCCESS REPORT TASK — off switch test with tools dashboard", { depth: 0 });
+  await agentLoop("SUCCESS REPORT TASK — off switch test with tools dashboard", { depth: 0, root: ROOT });
   await waitLearned();
-  check("5b AGENT_NO_EVALS=1 ปิด eval จริง", loadEvals().length === 1 && llmCalls.filter((c) => c.kind === "eval").length === 0);
+  check("5b AGENT_NO_EVALS=1 ปิด eval จริง", loadEvalsFor(ROOT).length === 1 && llmCalls.filter((c) => c.kind === "eval").length === 0);
   process.env.AGENT_NO_EVALS = ""; // คืนค่า
 
   // ข้อ 6: evalSummary + avgTok
-  const s = evalSummary();
+  const s = evalSummary(ROOT);
   check("6 evalSummary ครบ (runs.ok ≥ 4, avgTok>0)", s.evals.length === 1 && s.runs.ok >= 4 && s.runs.avgTok > 0, JSON.stringify(s.runs));
 
   const failed = results.filter((r) => !r.ok);

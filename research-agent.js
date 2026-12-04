@@ -45,7 +45,7 @@ const CONFIG = {
   maxHistoryChars: 1200,
   maxHistoryTotalChars: 8000,
   keepToolResults: 2, // ผล tool N อันล่าสุดเก็บเต็ม — อันเก่ากว่านั้นหั่นสั้น
-  trimOldToolChars: 300,
+  trimOldToolChars: 200,
   // ---- memory ----
   memFile: path.join(__dirname, ".agent_memory.json"),
   reportsDir: path.join(__dirname, "reports"),
@@ -60,12 +60,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "web_search",
-      description:
-        "Search the web. Use this FIRST before fetching. Returns titles, URLs and short summaries of top results. For finding sources on a topic.",
+      description: "Search the web. Use first, then web_fetch the best results.",
       parameters: {
         type: "object",
         properties: {
-          query: { type: "string", description: "Search query, English works best" },
+          query: { type: "string" },
         },
         required: ["query"],
       },
@@ -75,12 +74,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "web_fetch",
-      description:
-        "Fetch a webpage by URL and return its text content (truncated). Use after web_search to read a promising source in detail. Only http/https URLs.",
+      description: "Fetch a URL and return its text (truncated). http/https only.",
       parameters: {
         type: "object",
         properties: {
-          url: { type: "string", description: "Full URL starting with http:// or https://" },
+          url: { type: "string" },
         },
         required: ["url"],
       },
@@ -89,22 +87,12 @@ const TOOL_SPECS = [
   {
     type: "function",
     function: {
-      name: "get_datetime",
-      description:
-        "Get the current date/time and timezone. Cheap and instant — use it to judge how recent a source is before trusting it.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
       name: "calculator",
-      description:
-        "Evaluate ONE math expression exactly (floating point). Supports + - * / % and ** (power), parentheses. ALWAYS use this for any arithmetic; never compute in your head.",
+      description: "Evaluate ONE arithmetic expression exactly. Always use this for math.",
       parameters: {
         type: "object",
         properties: {
-          expression: { type: "string", description: 'e.g. "(1200 * 1.07) / 3"' },
+          expression: { type: "string" },
         },
         required: ["expression"],
       },
@@ -114,12 +102,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "js_eval",
-      description:
-        "Run short JavaScript offline in a hardened sandbox (hard limit 5s) and receive its console output. The sandbox has NO filesystem, NO network, NO require/process — only plain JS builtins (Math, JSON, Date, Array, Object, Map, Set, ...). Use for text processing, date math, unit conversion, JSON manipulation, quick simulations — anything beyond one-line arithmetic. Your code MUST console.log() the results.",
+      description: "Run short JS offline (5s limit, no fs/network). End with console.log().",
       parameters: {
         type: "object",
         properties: {
-          code: { type: "string", description: "JavaScript source. Only plain JS builtins — require/process/fs/network are NOT available. End with console.log(...)" },
+          code: { type: "string", description: "end with console.log()" },
         },
         required: ["code"],
       },
@@ -129,13 +116,12 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "file_write",
-      description:
-        'Save a text file (markdown/txt/json/csv) into the "reports/" folder of the project. Paths outside reports/ are rejected. Use it when the user asks to keep the full report or the note is too long for chat.',
+      description: "Write a text file into the project's reports/ folder.",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: 'relative path inside reports/, e.g. "webgpu-2026.md"' },
-          content: { type: "string", description: "Full file content" },
+          path: { type: "string", description: "path inside reports/" },
+          content: { type: "string" },
         },
         required: ["path", "content"],
       },
@@ -145,21 +131,13 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "file_read",
-      description:
-        "Read a text file from the currently selected project directory (relative path). Large files come back page by page: pass \"offset\" (a character position) to continue where the previous read stopped, and use the \"next offset\" hint at the end of the result. Use file_list to discover paths first, then file_read. Never guess the project root or use absolute paths.",
+      description: "Read a project file. Large files come back paged: pass offset to continue.",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Relative path, e.g. reports/webgpu-2026.md" },
-          offset: {
-            type: "integer",
-            description:
-              "Character offset to start from (default 0). Use the 'next offset' hint from a previous read.",
-          },
-          limit: {
-            type: "integer",
-            description: "How many characters to read (default 20000, max 40000)",
-          },
+          path: { type: "string" },
+          offset: { type: "integer" },
+          limit: { type: "integer", description: "default 8000, max 16000" },
         },
         required: ["path"],
       },
@@ -169,13 +147,12 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "memory_save",
-      description:
-        "Persist ONE important fact to long-term memory (survives across sessions). key = short unique label (e.g. 'user-birthday'), note = the fact itself. Replaces a note with the same key. Use sparingly — only genuinely useful facts the user gives you, never trivia.",
+      description: "Save one important fact to long-term memory (survives sessions).",
       parameters: {
         type: "object",
         properties: {
-          key: { type: "string", description: "short unique label, e.g. 'user-name'" },
-          note: { type: "string", description: "the fact to remember" },
+          key: { type: "string" },
+          note: { type: "string" },
         },
         required: ["key", "note"],
       },
@@ -185,12 +162,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "memory_recall",
-      description:
-        "Search long-term memory by keywords (matches keys and contents). Check 'Known memory keys' in your instructions first — only call this when a key looks relevant to the current task.",
+      description: "Search long-term memory by keywords.",
       parameters: {
         type: "object",
         properties: {
-          query: { type: "string", description: "keywords, e.g. 'user name'" },
+          query: { type: "string" },
         },
         required: ["query"],
       },
@@ -201,15 +177,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "research_subagent",
-      description:
-        "Delegate ONE focused research sub-topic to a fresh sub-agent that has its own clean context. Use SPARINGLY — only when the task clearly needs it: the question splits into 2+ truly independent subtopics (e.g. compare different platforms), or a source needs deep investigation that would flood the main context. For simple, focused questions, do NOT call this — research directly with web_search/web_fetch yourself. Returns only a short report; the sub-agent's step-by-step work is hidden.",
+      description: "Delegate one focused research sub-topic to a clean sub-agent. Use rarely.",
       parameters: {
         type: "object",
         properties: {
-          brief: {
-            type: "string",
-            description: "Self-contained research brief: sub-topic, what to find out, and any context the sub-agent needs (it cannot see the main conversation)",
-          },
+          brief: { type: "string", description: "self-contained brief" },
         },
         required: ["brief"],
       },
@@ -224,12 +196,12 @@ const PROJECT_READ_TOOLS = [
     type: "function",
     function: {
       name: "file_list",
-      description: "List files and folders in the currently selected project directory. Use this first to understand the project structure and discover exact relative paths before file_read. Hidden/system folders, dependencies, build output, and secrets are omitted. Read-only; never accesses outside the selected project.",
+      description: "List files/folders in the project. Start here to learn the structure.",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Optional relative folder to inspect; omit or use . for the project root" },
-          maxDepth: { type: "integer", description: "Optional depth from 1 to 4; defaults to 2" },
+          path: { type: "string" },
+          maxDepth: { type: "integer", description: "1-4, default 2" },
         },
       },
     },
@@ -238,13 +210,12 @@ const PROJECT_READ_TOOLS = [
     type: "function",
     function: {
       name: "file_grep",
-      description:
-        "Search text files in the currently selected project directory (regex, case-insensitive by default) for a pattern. Use to find relevant code or configuration; results are relative path:line matches. Secret files, hidden/system folders, dependencies, and build output are skipped. Read-only; never accesses outside the selected project.",
+      description: "Regex search in project text files. Returns path:line matches.",
       parameters: {
         type: "object",
         properties: {
-          pattern: { type: "string", description: "Regular expression to search for" },
-          include: { type: "string", description: "Optional filename glob filter, e.g. *.js" },
+          pattern: { type: "string" },
+          include: { type: "string", description: "filename glob, e.g. *.js" },
         },
         required: ["pattern"],
       },
@@ -260,13 +231,12 @@ const CODE_TOOLS = [
     type: "function",
     function: {
       name: "run_command",
-      description:
-        "Run a compile, test, or development command inside a disposable Docker sandbox for the currently selected project. Only the selected project is mounted; the container has no network by default, a read-only system filesystem, reduced capabilities, and resource/time limits. Available to admins only. Use only when the user asks to run or verify code. Do not use Docker commands or request privileged mode.",
+      description: "Run a compile/test command in a disposable Docker sandbox (admin only).",
       parameters: {
         type: "object",
         properties: {
-          command: { type: "string", description: "Shell command to run, e.g. `node test-mock.js`" },
-          timeoutMs: { type: "number", description: "Optional timeout in ms, default 120000, max 600000" },
+          command: { type: "string" },
+          timeoutMs: { type: "number", description: "default 120000, max 600000" },
         },
         required: ["command"],
       },
@@ -276,15 +246,14 @@ const CODE_TOOLS = [
     type: "function",
     function: {
       name: "file_edit",
-      description:
-        "Edit a text file in the project by exact string replacement. oldString must match the file EXACTLY (including indentation) and be unique; if it matches multiple places provide more surrounding context or set replace_all:true. Prefer several small edits over rewriting whole files.",
+      description: "Replace an exact string in a project file (oldString -> newString).",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "File path relative to the project directory" },
-          oldString: { type: "string", description: "Exact text to find (must be unique in the file unless replace_all)" },
-          newString: { type: "string", description: "Replacement text (must differ from oldString)" },
-          replace_all: { type: "boolean", description: "Replace every occurrence of oldString" },
+          path: { type: "string" },
+          oldString: { type: "string", description: "exact text, must be unique" },
+          newString: { type: "string" },
+          replace_all: { type: "boolean" },
         },
         required: ["path", "oldString", "newString"],
       },
@@ -300,15 +269,15 @@ const TOOL_CREATE = {
   function: {
     name: "tool_create",
     description:
-      "Create a NEW persistent custom tool from JS code you write, e.g. a specific API caller or data transform that none of your existing tools cover. The tool must read its arguments as JSON from process.argv[2] and print exactly ONE JSON object to stdout. It is test-run once with test_args before registration — broken tools are rejected and nothing is registered. Registered tools persist across runs and appear as extra functions ('[custom tool] ...'). Check your tools list first; do not rebuild what already exists.",
+      "Create a persistent custom tool from JS: args from process.argv[2], print one JSON object. Test-run before registering.",
     parameters: {
       type: "object",
       properties: {
-        name: { type: "string", description: "snake_case tool name, e.g. thai_lottery_check (must NOT collide with built-ins)" },
-        description: { type: "string", description: "What it does + when to use it (< 200 chars)" },
-        code: { type: "string", description: "Full JS source (Node), max 10000 chars" },
-        test_args: { type: "object", description: "Example args used for the mandatory test run" },
-        params: { type: "object", description: "Optional JSON-schema of its arguments (object type)" },
+        name: { type: "string" },
+        description: { type: "string" },
+        code: { type: "string", description: "JS source, max 10000 chars" },
+        test_args: { type: "object", description: "example args" },
+        params: { type: "object" },
       },
       required: ["name", "description", "code"],
     },
@@ -382,10 +351,10 @@ const SKILL_LOAD_SPEC = {
   type: "function",
   function: {
     name: "skill_load",
-    description: "Load the full usage of a skill listed in the SKILL CATALOG. Returns its arguments schema and makes it callable as a tool in this same run. Call this BEFORE using a skill you only know by name.",
+    description: "Load the full usage of a skill from the SKILL CATALOG, making it callable in this run.",
     parameters: {
       type: "object",
-      properties: { name: { type: "string", description: "Skill name exactly as listed in the catalog" } },
+      properties: { name: { type: "string" } },
       required: ["name"],
     },
   },
@@ -408,17 +377,26 @@ function skillUsageText(entry) {
   return s;
 }
 
-// กฎเสริมของ Code Mode — ต่อท้าย SYSTEM_PROMPT เมื่อ ctx.mode === "code" (verification gate)
-const CODE_RULES = `
-== CODE MODE ==
-- Understand before editing: file_grep/file_read first, then change ONE thing at a time.
-- Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
-- VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command (e.g. node tests, node file.js) and include the real output in your answer. If it fails, fix and re-run. A claim without command output is not allowed.`;
-const MEMBER_CODE_RULES = `
-== CODE MODE ==
-- Understand before editing: file_grep/file_read first, then change ONE thing at a time.
-- Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
-- Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only.`;
+// system prompt ของโหมด code — สั้นกว่าชุด research (รอบ #13: ลดโทเคนที่ส่งทุก step)
+// ⚠️ parity: คู่กับ CODE_SYSTEM_PROMPT ใน Rust (prompt.rs)
+const CODE_SYSTEM_PROMPT = `You are a careful coding agent working inside the user's project.
+Rules:
+1. Understand before editing: file_grep/file_read first, then change ONE thing at a time.
+2. Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
+3. VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command (e.g. node tests, node file.js) and include the real output in your answer. If it fails, fix and re-run. A claim without command output is not allowed.
+4. Reply in the user's language (if they ask in Thai, answer in Thai). Keep answers concise.
+5. Token thrift: never repeat an identical tool call — earlier results are still in your context. Read each result before acting. Stop as soon as you can answer well.
+6. Long-term memory: save a genuinely reusable fact with memory_save; use memory_recall only when a listed key looks relevant.
+7. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path. Use calculator (or js_eval for anything complex) for all math.`;
+const MEMBER_CODE_SYSTEM_PROMPT = `You are a careful coding agent working inside the user's project.
+Rules:
+1. Understand before editing: file_grep/file_read first, then change ONE thing at a time.
+2. Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
+3. Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only.
+4. Reply in the user's language (if they ask in Thai, answer in Thai). Keep answers concise.
+5. Token thrift: never repeat an identical tool call — earlier results are still in your context. Read each result before acting. Stop as soon as you can answer well.
+6. Long-term memory: save a genuinely reusable fact with memory_save; use memory_recall only when a listed key looks relevant.
+7. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path. Use calculator (or js_eval for anything complex) for all math.`;
 // Circuit 2 — สอนพอให้ model ใช้ tool_create ถูกเอง (contract: JSON argv[2] in / one JSON object out)
 const TOOL_RULES = `
 == EXTENDING YOURSELF (tool library) ==
@@ -478,24 +456,19 @@ const estTok = (s) => Math.ceil(String(s || "").length / 4); // heuristic ~4 cha
 // ---------------------------------------------------------------
 // LONG-TERM MEMORY — ไฟล์ JSON ธรรมดา ใช้ข้าม session ได้
 // หลักคิด: memory คือ "แคชของความจำ" — key สั้น อ่านเฉพาะเมื่อเกี่ยวเนื่อง
+// ⚠️ รอบ #13: แยกต่อโปรเจค — memory ของโปรเจค A ไม่โผล่ในโปรเจค B
 // ---------------------------------------------------------------
-function loadMemory() {
-  try { return JSON.parse(fs.readFileSync(CONFIG.memFile, "utf8")) || []; } catch { return []; }
+function loadMemory(root) {
+  try { return JSON.parse(fs.readFileSync(scopePath(root, ".agent_memory.json"), "utf8")) || []; } catch { return []; }
 }
-function saveMemory(list) {
-  fs.writeFileSync(CONFIG.memFile, JSON.stringify(list, null, 2));
+function saveMemory(root, list) {
+  writeJsonSafe(scopePath(root, ".agent_memory.json"), list);
 }
 
 // ---------------------------------------------------------------
-// TOOL: calculator / get_datetime / js_eval / file_read / file_write
+// TOOL: calculator / js_eval / file_read / file_write
 // ทุกตัวราดด้วย safety: sandbox + path containment + allowlist
 // ---------------------------------------------------------------
-function toolGetDatetime() {
-  const now = new Date();
-  const off = -now.getTimezoneOffset() / 60;
-  return `ISO: ${now.toISOString()} | Local: ${now.toLocaleString()} | Timezone: UTC${off >= 0 ? "+" : ""}${off}`;
-}
-
 function toolCalculator({ expression }) {
   const expr = String(expression || "").replace(/\^/g, "**").trim();
   if (!/^[-+*/%().\d eE]+$/.test(expr) || expr.length > 200) {
@@ -546,6 +519,69 @@ const DANGER_RE = /(\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)|\bdel\s+\/[sqf]\s|\
 // (ไม่มี ctx.root = ใช้รากหลักของตัว agent เหมือนเดิม)
 const rootOf = (ctx) => (ctx && ctx.root) || PROJECT_ROOT;
 
+// ---------------------------------------------------------------
+// PROJECT SCOPE (รอบ #13) — state ของแต่ละโปรเจคแยกกัน
+//   memory / playbook / evals / AGENTS.md → <app>/projects/<scope_key>/
+// ⚠️ parity: คู่กับ scope_key ใน Rust (state.rs) — คำนวณได้ค่าเดียวกันทุกตัวอักษร
+// ---------------------------------------------------------------
+const SCOPE_DIR = process.env.AGENT_SCOPE_DIR || path.join(__dirname, "projects");
+function scopeKey(root) {
+  const norm = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const raw = (norm.split("/").pop() || "project").toLowerCase();
+  const base = raw.replace(/[^a-z0-9._-]/g, "-").replace(/^-+/, "").replace(/-+$/, "") || "project";
+  const digest = crypto.createHash("md5").update(norm, "utf8").digest("hex");
+  return `${base}-${digest.slice(0, 8)}`;
+}
+function scopeDir(root) {
+  return path.join(SCOPE_DIR, scopeKey(root));
+}
+function scopePath(root, name) {
+  return path.join(scopeDir(root), name);
+}
+function readTextSafe(file) {
+  try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; }
+}
+function writeJsonSafe(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value, null, 2));
+}
+
+// ย้าย state แบบ global (เดิม) เข้า scope ของโปรเจค — ครั้งเดียวทั้งระบบ
+// (กันกฎ/ความจำของโปรเจคเดียวรั่วไปทุกโปรเจค · ไฟล์เดิมไม่ถูกลบ)
+function migrateLegacyScopeState(root) {
+  if (!root) return false;
+  const marker = path.join(SCOPE_DIR, "_legacy_migrated");
+  try { if (fs.existsSync(marker)) return false; } catch { /* ยังไม่มี */ }
+  let moved = false;
+  // ⚠️ AGENTS.md ของโปรเจคจริง = <root>/AGENTS.md (อ่านตรง ๆ ไม่ต้องย้าย)
+  //    (ใน JS โฟลเดอร์แอป = โฟลเดอร์โปรเจคเริ่มต้น → ไฟล์เดียวกันอยู่แล้ว)
+  const legacyMem = readTextSafe(path.join(__dirname, ".agent_memory.json"));
+  if (legacyMem) {
+    const target = scopePath(root, ".agent_memory.json");
+    if (!fs.existsSync(target)) {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, legacyMem);
+      moved = true;
+    }
+  }
+  let legacyRules = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(PLAYBOOK_FILE, "utf8"));
+    if (j && Array.isArray(j.rules)) legacyRules = j.rules.filter((r) => !String(r.id || "").startsWith("seed-"));
+  } catch { /* ไม่มีไฟล์ */ }
+  if (legacyRules.length) {
+    const target = scopePath(root, "agent_playbook.json");
+    let own = { rules: [] };
+    try { own = JSON.parse(fs.readFileSync(target, "utf8")); } catch { /* ใหม่ */ }
+    if (!Array.isArray(own.rules)) own.rules = [];
+    for (const r of legacyRules) if (!own.rules.some((x) => x.id === r.id)) own.rules.push(r);
+    writeJsonSafe(target, own);
+    moved = true;
+  }
+  try { fs.mkdirSync(SCOPE_DIR, { recursive: true }); fs.writeFileSync(marker, scopeKey(root)); } catch { /* เขียน marker ไม่ได้ = ย้ายซ้ำได้ */ }
+  return moved;
+}
+
 // safe path: จำกัดทุก tool ไฟล์ให้อยู่ใต้ "รากประจำ run" + แบนไฟล์ลับ/รัฐของระบบ
 function safeProjectPath(rel, root) {
   const R = root || PROJECT_ROOT;
@@ -574,7 +610,7 @@ function repeatWarning(tool, path, count) {
 // รายการไฟล์/โฟลเดอร์ระดับบนของโปรเจกต์ (สูงสุด 40 รายการ) — ใช้ทำบล็อก == PROJECT ==
 // ⚠️ parity: คู่กับ list_root_entries ใน Rust (ตัวกรองเหมือนกันทุกข้อ)
 function listRootEntries(root) {
-  const MAX = 40;
+  const MAX = 20;
   let names = [];
   try {
     names = fs.readdirSync(root, { withFileTypes: true })
@@ -628,8 +664,8 @@ function toolFileList({ path: rel = ".", maxDepth }, ctx) {
   if (!entries.length) return `No visible files or folders in ${path.relative(R, start) || "."}.`;
   return `### PROJECT FILES (paths relative to selected project; depth ${depthLimit})\n${entries.join("\n")}${truncated ? "\n…[truncated at 240 entries; narrow path or increase maxDepth only if needed]" : ""}`;
 }
-const FILE_READ_CHARS = 20000;
-const FILE_READ_CHARS_MAX = 40000;
+const FILE_READ_CHARS = 8000;
+const FILE_READ_CHARS_MAX = 16000;
 // ตัดหน้าไฟล์ — ฟังก์ชันบริสุทธิ์ (เทสต์ได้โดยไม่ต้องมีไฟล์จริง)
 function readSlice(text, rel, offset, limit) {
   const chars = Array.from(text);
@@ -979,22 +1015,23 @@ function toolFileGrep({ pattern, include }, ctx) {
   return `### GREP /${pattern}/ (${hits.length} hits${full ? ", truncated" : ""})\n${hits.join("\n")}`;
 }
 
-function toolMemorySave({ key, note }) {
+function toolMemorySave({ key, note }, ctx) {
   const k = String(key || "").trim().toLowerCase().slice(0, 60);
   const v = String(note || "").trim().slice(0, 1000);
   if (!k || !v) throw new Error("Both key and note are required");
-  const list = loadMemory();
+  const root = rootOf(ctx);
+  const list = loadMemory(root);
   const found = list.find((m) => m.key === k);
   if (found) found.note = v; else list.push({ key: k, note: v, ts: Date.now() });
-  saveMemory(list.slice(-50));
+  saveMemory(root, list.slice(-50));
   return `Saved memory "${k}" (${list.length} notes total)`;
 }
 
-function toolMemoryRecall({ query }) {
+function toolMemoryRecall({ query }, ctx) {
   const q = String(query || "").trim().toLowerCase();
   if (!q) throw new Error("query required");
   const words = q.split(/\s+/).filter(Boolean);
-  const hits = loadMemory().filter((m) =>
+  const hits = loadMemory(rootOf(ctx)).filter((m) =>
     words.some((w) => m.key.toLowerCase().includes(w) || m.note.toLowerCase().includes(w))
   );
   if (!hits.length) return `No memory matches "${q}".`;
@@ -1044,11 +1081,39 @@ function savePlaybook(rules) {
   fs.writeFileSync(PLAYBOOK_FILE, JSON.stringify({ rules, _cap: PLAYBOOK_CAP }, null, 2));
 }
 
+// ---------------------------------------------------------------
+// PROJECT SCOPE (รอบ #13)
+//   global เก็บแค่ seed rule (id ขึ้นต้น "seed-") = กฎ provider/web ทั่วไป
+//   กฎที่เรียนรู้ (id "r-…") → อยู่ใน scope ของโปรเจคที่เรียนรู้เท่านั้น
+// ⚠️ parity: คู่กับ load_playbook_for / save_playbook_for ใน Rust (playbook.rs)
+// ---------------------------------------------------------------
+function loadPlaybookFor(root) {
+  const seeds = loadPlaybook().filter((r) => String(r.id || "").startsWith("seed-"));
+  let own = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(scopePath(root, "agent_playbook.json"), "utf8"));
+    if (j && Array.isArray(j.rules)) own = j.rules;
+  } catch { /* ยังไม่มีกฎของโปรเจคนี้ */ }
+  const all = [...seeds, ...own];
+  if (!all.length) {
+    const s = SEED_RULES.map((r) => ({ ...r, usageCount: 1, lastSeen: Date.now(), created: Date.now() }));
+    savePlaybook(s);
+    return s;
+  }
+  return all;
+}
+
+function savePlaybookFor(root, rules) {
+  const own = rules.filter((r) => !String(r.id || "").startsWith("seed-"));
+  writeJsonSafe(scopePath(root, "agent_playbook.json"), { rules: own, _cap: PLAYBOOK_CAP });
+}
+
 // Curator: พิสูจน์ "กฎเดียวกัน" ด้วย token overlap (Jaccard ≥ 0.6) — ซ้ำ = bump usageCount
-function addRule(rawText, tag = "tools") {
+function addRule(rawText, tag = "tools", root = null) {
   const rule = scrubRule(rawText);
   if (!rule) return null;
-  const rules = loadPlaybook();
+  const scoped = !!root;
+  const rules = scoped ? loadPlaybookFor(root) : loadPlaybook();
   const tok = (s) => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g) || []);
   const a = tok(rule);
   const jack = (x, y) => {
@@ -1074,13 +1139,13 @@ function addRule(rawText, tag = "tools") {
       rules.length = PLAYBOOK_CAP; // กัน playbook บวม: คอยรอดเป็นกฎที่ใช้บ่อย/ใหม่
     }
   }
-  savePlaybook(rules);
+  if (scoped) savePlaybookFor(root, rules); else savePlaybook(rules);
   return bumped ? { bumped, rule: found } : { bumped, rule: rules[rules.length - 1] };
 }
 
 // เลือกกฎเกี่ยวเนื่องกับงาน (word overlap × usage × ความสด) — ไม่เกิน budget token
-function loadPlaybookForTask(task) {
-  const rules = loadPlaybook();
+function loadPlaybookForTask(task, root = null) {
+  const rules = root ? loadPlaybookFor(root) : loadPlaybook();
   if (!rules.length) return "";
   const tWords = new Set(String(task).toLowerCase().match(/[a-z0-9]{3,}/g) || []);
   const scored = rules.map((r) => {
@@ -1139,7 +1204,7 @@ function learnFromRun(ctx, userTask) {
     try {
       const r = await reflectOnRun(userTask, ctx.errors);
       if (r && r.rule) {
-        const res = addRule(r.rule, r.tag);
+        const res = addRule(r.rule, r.tag, rootOf(ctx));
         ctx.log(C.dim, `  📓 playbook ${res.bumped ? `⬆ bump ×${res.rule.usageCount}` : "➕ new rule"}: [${res.rule.tag}] ${truncate(res.rule.rule, 80)}`);
       }
     } catch (e) {
@@ -1160,10 +1225,10 @@ function appendEvent(ev) {
 
 let LAST_LEARN = Promise.resolve(); // CLI ใช้ tie เสร็จ constructor ก่อน exit
 
-function playbookSummary() {
+function playbookSummary(root = null) {
   let events = 0;
   try { events = fs.readFileSync(EVENTS_FILE, "utf8").split("\n").filter(Boolean).length; } catch {}
-  const rules = loadPlaybook().map(({ rule, tag, usageCount, lastSeen }) => ({ rule, tag, usageCount, lastSeen }));
+  const rules = (root ? loadPlaybookFor(root) : loadPlaybook()).map(({ rule, tag, usageCount, lastSeen }) => ({ rule, tag, usageCount, lastSeen }));
   return { rules, events };
 }
 
@@ -1199,6 +1264,17 @@ function saveEvals(list) {
   fs.writeFileSync(EVALS_FILE, JSON.stringify(list, null, 2));
 }
 
+// PROJECT SCOPE (รอบ #13) — checklist ของแต่ละโปรเจคแยกกัน
+function loadEvalsFor(root) {
+  try {
+    const list = JSON.parse(fs.readFileSync(scopePath(root, "agent_evals.json"), "utf8"));
+    return Array.isArray(list) ? list.filter((e) => Array.isArray(e.keywords) && Array.isArray(e.check)) : [];
+  } catch { return []; }
+}
+function saveEvalsFor(root, list) {
+  writeJsonSafe(scopePath(root, "agent_evals.json"), list);
+}
+
 // jaccard ของ 2 อาร์เรย์คำ — ใช้ dedupe checklist ซ้ำ (โค้ดเท่านั้น ไม่ใช้ LLM)
 const jac = (a, b) => {
   const A = new Set(a), B = new Set(b);
@@ -1208,29 +1284,32 @@ const jac = (a, b) => {
   return n / (A.size + B.size - n);
 };
 
-function addEval(rawKeywords, rawCheck) {
+function addEval(rawKeywords, rawCheck, root = null) {
   const keywords = [...new Set(taskWords(rawKeywords.join(" ")))].slice(0, 6);
   const check = rawCheck.map((s) => String(s).trim()).filter(Boolean).slice(0, 3).map((s) => s.slice(0, 80));
-  const list = loadEvals();
+  const scoped = !!root;
+  const list = scoped ? loadEvalsFor(root) : loadEvals();
   const found = list.find((e) => jac(keywords, e.keywords) >= 0.5);
   if (found) {
     found.usageCount = (found.usageCount || 1) + 1;
     found.lastSeen = Date.now();
-    saveEvals(list);
+    if (scoped) saveEvalsFor(root, list); else saveEvals(list);
     return { bumped: true, eval: found };
   }
   const entry = { id: `e-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, keywords, check, usageCount: 1, lastSeen: Date.now() };
   list.push(entry);
-  if (list.length > EVALS_CAP)
-    list.sort((a, b) => b.usageCount * 1e12 + b.lastSeen - (a.usageCount * 1e12 + a.lastSeen)), saveEvals(list.slice(0, EVALS_CAP));
-  else saveEvals(list);
+  if (list.length > EVALS_CAP) {
+    list.sort((a, b) => b.usageCount * 1e12 + b.lastSeen - (a.usageCount * 1e12 + a.lastSeen));
+    if (scoped) saveEvalsFor(root, list.slice(0, EVALS_CAP)); else saveEvals(list.slice(0, EVALS_CAP));
+  }
+  else if (scoped) saveEvalsFor(root, list); else saveEvals(list);
   return { bumped: false, eval: entry };
 }
 
 // เลือก eval ที่ "งานคล้ายกัน" ด้วย intersection ของคำ + budget ~EVAL_INJECT_TOK
-function loadEvalsForTask(task) {
+function loadEvalsForTask(task, root = null) {
   const ws = taskWords(task);
-  const scored = loadEvals()
+  const scored = (root ? loadEvalsFor(root) : loadEvals())
     .map((e) => { const inter = e.keywords.filter((k) => ws.includes(k)).length; return inter ? { e, s: inter * 10 + Math.min(e.usageCount, 5) } : null; })
     .filter(Boolean)
     .sort((a, b) => b.s - a.s)
@@ -1274,7 +1353,7 @@ function learnEvalFromRun(ctx, userTask, depth) {
     try {
       const r = await evalOnRun(userTask);
       if (r) {
-        const res = addEval(r.keywords, r.check);
+        const res = addEval(r.keywords, r.check, rootOf(ctx));
         ctx.log(C.dim, `  🎯 eval ${res.bumped ? `⬆ bump ×${res.eval.usageCount}` : "➕ new checklist"}: ${res.eval.check.join(" → ").slice(0, 90)}`);
       }
     } catch (e) {
@@ -1283,7 +1362,7 @@ function learnEvalFromRun(ctx, userTask, depth) {
   })();
 }
 
-function evalSummary() {
+function evalSummary(root = null) {
   let ok = 0, totalTok = 0;
   try {
     for (const line of fs.readFileSync(EVENTS_FILE, "utf8").split("\n").filter(Boolean)) {
@@ -1291,7 +1370,7 @@ function evalSummary() {
     }
   } catch { /* ไม่มี log ก็ไม่ต้องฟ้อง */ }
   return {
-    evals: loadEvals().map(({ keywords, check, usageCount, lastSeen }) => ({ keywords, check, usageCount, lastSeen })),
+    evals: (root ? loadEvalsFor(root) : loadEvals()).map(({ keywords, check, usageCount, lastSeen }) => ({ keywords, check, usageCount, lastSeen })),
     runs: { ok, avgTok: ok ? Math.round(totalTok / ok) : 0 },
   };
 }
@@ -1303,11 +1382,34 @@ function evalSummary() {
 const AGENTS_FILE = process.env.AGENT_AGENTS_FILE || path.join(__dirname, "AGENTS.md");
 
 // กฎที่ "ผู้ใช้เขียนเอง" (ต่างจาก playbook ที่ agent เรียนเอง) — inject ทุก run depth 0
-function loadAgentsRules() {
-  try {
-    const t = fs.readFileSync(AGENTS_FILE, "utf8").trim();
-    return t ? t.slice(0, 8000) : "";
-  } catch { return ""; }
+// ⚠️ รอบ #13: แยกต่อโปรเจค — <root>/AGENTS.md (กฎจริงของโปรเจค) + scope/AGENTS.md (ที่แอปเขียน)
+function loadAgentsRules(root = null) {
+  if (!root) {
+    const t = readTextSafe(AGENTS_FILE);
+    return t ? t.slice(0, 30000) : "";
+  }
+  const parts = [];
+  const project = readTextSafe(path.join(root, "AGENTS.md"));
+  const app = readTextSafe(scopePath(root, "AGENTS.md"));
+  if (project) parts.push(`# project rules\n${project.slice(0, 30000)}`);
+  if (app) parts.push(`# app rules\n${app.slice(0, 30000)}`);
+  return parts.join("\n\n");
+}
+
+// เขียนกฎที่บันทึกในแอป → ของโปรเจคนี้ (ไม่แตะ repo ของผู้ใช้)
+function writeAgentsRulesFor(root, content) {
+  const f = scopePath(root, "AGENTS.md");
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, String(content || "").slice(0, 30000), "utf8");
+  return true;
+}
+
+// กฎของโปรเจค = ส่วนที่แอปเขียน (แก้ได้) + กฎจริงของโปรเจค (อ่านอย่างเดียว)
+function agentsRulesFor(root) {
+  return {
+    content: readTextSafe(scopePath(root, "AGENTS.md")).slice(0, 30000),
+    project: readTextSafe(path.join(root, "AGENTS.md")).slice(0, 30000),
+  };
 }
 
 // ---- Plan mode: agent วางแผนก่อน → ผู้ใช้กดอนุมัติในแชต → รันตามแผน ----
@@ -1361,12 +1463,12 @@ const PLAN_SPECS = [
     type: "function",
     function: {
       name: "save_plan",
-      description: "PLAN / SPEC MODE: save the plan (or the spec) so the user can approve it. Call exactly once with title + steps (3-8), then end with a short 'ready for approval' message. Writing the plan only in your reply does NOT create the approval card — it MUST go through this tool. Do NOT execute anything.",
+      description: "PLAN / SPEC MODE: save the plan so the user can approve it. Call once with title + steps (3-8), then end with a 'ready for approval' message.",
       parameters: {
         type: "object",
         properties: {
-          title: { type: "string", description: "Short plan title" },
-          steps: { type: "array", items: { type: "string" }, description: "Ordered steps (3-8), each concrete and checkable" },
+          title: { type: "string" },
+          steps: { type: "array", items: { type: "string" } },
         },
         required: ["title", "steps"],
       },
@@ -1376,10 +1478,10 @@ const PLAN_SPECS = [
     type: "function",
     function: {
       name: "plan_done",
-      description: "Mark one step of the APPROVED plan as complete. Call right after finishing that step so the user sees live progress.",
+      description: "Mark one step of the APPROVED plan as complete.",
       parameters: {
         type: "object",
-        properties: { step: { type: "integer", description: "Step number, 1-based" } },
+        properties: { step: { type: "integer" } },
         required: ["step"],
       },
     },
@@ -1768,7 +1870,6 @@ async function runTool(name, args, ctx) {
     throw new Error("This tool is available to admins only");
   if (name === "web_fetch") return toolWebFetch(args, ctx.fetchChars, ctx.signal);
   if (name === "web_search") return toolWebSearch(args, ctx);
-  if (name === "get_datetime") return toolGetDatetime();
   if (name === "calculator") return toolCalculator(args);
   if (name === "js_eval") return toolJsEval(args, ctx.signal);
   if (name === "file_list") return toolFileList(args, ctx);
@@ -1777,8 +1878,8 @@ async function runTool(name, args, ctx) {
   if (name === "run_command") return toolRunCommand(args, ctx);
   if (name === "file_edit") return toolFileEdit(args, ctx);
   if (name === "file_grep") return toolFileGrep(args, ctx);
-  if (name === "memory_save") return toolMemorySave(args);
-  if (name === "memory_recall") return toolMemoryRecall(args);
+  if (name === "memory_save") return toolMemorySave(args, ctx);
+  if (name === "memory_recall") return toolMemoryRecall(args, ctx);
   if (name === "save_plan") {
     const p = savePlan(args, ctx);
     ctx.log(C.dim, `  📋 plan saved (${p.steps.length} steps) → รอผู้ใช้อนุมัติ`);
@@ -1869,7 +1970,7 @@ async function agentLoopCore(userTask, {
         logLine('💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง "โมเดลตัดอารมณ์" แยกเพื่อความเร็ว');
       }
     }
-    // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 12) ทำใน buildUserContent
+    // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 8) ทำใน buildUserContent
     const history = sessionHistory.map((m) => [m.role, m.content]);
     const r = await affectLlm.analyze({
       userText: userTask,
@@ -1966,12 +2067,12 @@ async function agentLoopCore(userTask, {
   LAST_CTX = ctx; // ให้ wrapper (agentLoop) เรียนรู้จาก ctx ของรันนี้ได้แม้ throw กลางทาง
 
   // system prompt: ผนวกวันที่ + memory keys + playbook เฉพาะ orchestrator (sub-agent ตัดของฟุ่มเฟือย)
-  let system = SYSTEM_PROMPT;
-  if (ctx.root) {
-    system += "\n\n# Active project workspace\nA project directory is selected for this session and is available through file_list, file_read, and file_grep. Start with file_list to discover its structure; use relative paths for all project tools. Delegated sub-agents have the same project directory. Do not claim it is inaccessible unless a tool returns an access error.";
-  }
-  if (depth === 0) system += SESSION_FOCUS_RULES;
+  // ⚠️ รอบ #13: แยก system prompt research / code — code ใช้ชุดสั้น (ลดโทเคนที่ส่งทุก step)
+  let system = depth === 0 && mode === "code"
+    ? (trusted ? CODE_SYSTEM_PROMPT : MEMBER_CODE_SYSTEM_PROMPT)
+    : SYSTEM_PROMPT;
   if (sessionFocus) {
+    system += SESSION_FOCUS_RULES;
     system += "\n\n" + sessionFocus;
     ctx.log(C.dim, "🧭 session focus injected (เป้าหมาย + งานค้างของแชท)");
   }
@@ -1987,24 +2088,25 @@ async function agentLoopCore(userTask, {
     system += "\n\n" + skillCatalogText;
     ctx.log(C.dim, "🧱 skill catalog injected (progressive disclosure)");
   }
-  if (mode === "code" && depth === 0) system += trusted ? CODE_RULES : MEMBER_CODE_RULES;
   if (depth === 0) system += trusted ? TOOL_RULES : "\n== CUSTOM TOOL ACCESS ==\nCustom tools can only be created or run by admins.\n";
   if (depth === 0) system += trusted ? SPARK_RULES : SPARK_RULES.replace("build it once with tool_create instead of improvising every time.", "custom tools are admin-only; ask an admin to create a recurring tool.");
   if (depth === 0) {
+    // ย้าย state แบบ global (เดิม) เข้า scope ของโปรเจคนี้ — ครั้งเดียวทั้งระบบ
+    migrateLegacyScopeState(projectRoot);
     system += `\n\nCurrent date: ${new Date().toISOString().slice(0, 10)}.`;
-    const keys = loadMemory().map((m) => m.key);
+    const keys = loadMemory(projectRoot).map((m) => m.key);
     if (keys.length) system += `\nKnown memory keys: ${keys.join(", ")}.`;
-    const pb = loadPlaybookForTask(userTask);
+    const pb = loadPlaybookForTask(userTask, projectRoot);
     if (pb) {
       system += `\n\n${pb}`;
       ctx.log(C.dim, `📓 playbook injected (~${estTok(pb)} tok)`);
     }
-    const ev = loadEvalsForTask(userTask); // วงจร 3 — checklist จากงานคล้ายที่ผ่านมา
+    const ev = loadEvalsForTask(userTask, projectRoot); // วงจร 3 — checklist จากงานคล้ายที่ผ่านมา
     if (ev) {
       system += ev;
       ctx.log(C.dim, `🎯 eval hints injected (~${estTok(ev)} tok)`);
     }
-    const ag = loadAgentsRules(); // Tier 1 — กฎของผู้ใช้จาก AGENTS.md (inject ทุก run)
+    const ag = loadAgentsRules(projectRoot); // Tier 1 — กฎของผู้ใช้จาก AGENTS.md (เฉพาะโปรเจคนี้)
     if (ag) {
       system += `\n\n# Project rules (AGENTS.md — กฎของผู้ใช้ บังคับก่อนเสมอ)\n${ag}`;
       ctx.log(C.dim, `📝 AGENTS.md injected (~${estTok(ag)} tok)`);
@@ -2337,4 +2439,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, evalSummary, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC };
+module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, loadPlaybookFor, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, loadEvalsFor, evalSummary, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, scopeKey, scopeDir, scopePath, SYSTEM_PROMPT, CODE_SYSTEM_PROMPT, MEMBER_CODE_SYSTEM_PROMPT, TOOL_SPECS, PROJECT_READ_TOOLS, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC };

@@ -14,9 +14,12 @@ const TITLES: Record<string, string> = {
 export default function Drawer({
   panel,
   onClose,
+  ws,
 }: {
   panel: string | null;
   onClose: () => void;
+  /** โปรเจคปัจจุบันของแชท — state (กฎ/กลยุทธ์/eval) แยกต่อโปรเจค */
+  ws?: string | null;
 }) {
   if (!panel) return null;
 
@@ -29,10 +32,10 @@ export default function Drawer({
         </button>
       </div>
       <div className="drawer-body">
-        {panel === "playbook" && <PlaybookPanel />}
+        {panel === "playbook" && <PlaybookPanel ws={ws} />}
         {panel === "skills" && <SkillsPanel />}
-        {panel === "evals" && <EvalsPanel />}
-        {panel === "rules" && <RulesPanel />}
+        {panel === "evals" && <EvalsPanel ws={ws} />}
+        {panel === "rules" && <RulesPanel ws={ws} />}
         {panel === "checkpoints" && <CheckpointsPanel />}
       </div>
     </aside>
@@ -155,19 +158,19 @@ function CheckpointsPanel() {
 }
 
 // ---------------------------------------------------------------------
-function PlaybookPanel() {
+function PlaybookPanel({ ws }: { ws?: string | null }) {
   const [rules, setRules] = useState<Rule[]>([]);
   const [events, setEvents] = useState<unknown[]>([]);
 
   const load = useCallback(async () => {
     try {
-      const r = await api.getPlaybook();
+      const r = await api.getPlaybook(ws);
       setRules(r.rules ?? []);
       setEvents(r.events ?? []);
     } catch {
       /* ignore */
     }
-  }, []);
+  }, [ws]);
 
   useEffect(() => {
     void load();
@@ -237,19 +240,19 @@ function SkillsPanel() {
   );
 }
 
-function EvalsPanel() {
+function EvalsPanel({ ws }: { ws?: string | null }) {
   const [evals, setEvals] = useState<EvalEntry[]>([]);
   const [runs, setRuns] = useState({ ok: 0, avgTok: 0 });
 
   useEffect(() => {
     api
-      .getEvals()
+      .getEvals(ws)
       .then((r) => {
         setEvals(r.evals ?? []);
         setRuns(r.runs);
       })
       .catch(() => {});
-  }, []);
+  }, [ws]);
 
   return (
     <>
@@ -275,20 +278,24 @@ function EvalsPanel() {
   );
 }
 
-function RulesPanel() {
+function RulesPanel({ ws }: { ws?: string | null }) {
   const [content, setContent] = useState("");
+  const [project, setProject] = useState("");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     api
-      .getAgentsRules()
-      .then((r) => setContent(r.content ?? ""))
+      .getAgentsRules(ws)
+      .then((r) => {
+        setContent(r.content ?? "");
+        setProject(r.project ?? "");
+      })
       .catch(() => {});
-  }, []);
+  }, [ws]);
 
   const save = async () => {
     try {
-      await api.setAgentsRules(content);
+      await api.setAgentsRules(content, ws);
       setSaved(true);
       setTimeout(() => setSaved(false), 1800);
     } catch {
@@ -299,8 +306,17 @@ function RulesPanel() {
   return (
     <>
       <p style={{ color: "var(--text-dim)", fontSize: 12.5, marginTop: 0 }}>
-        กฎนี้จะถูกอ่านทุก run และฝังเข้า system prompt (สูงสุด 30,000 ตัวอักษร)
+        กฎของโปรเจคนี้เท่านั้น — อ่านทุก run และฝังเข้า system prompt (สูงสุด
+        30,000 ตัวอักษร) โปรเจคอื่นจะไม่เห็นกฎชุดนี้
       </p>
+      {project && (
+        <div className="card" style={{ marginBottom: 9 }}>
+          <div className="meta" style={{ marginBottom: 4 }}>
+            กฎของโปรเจคจริง (&lt;โฟลเดอร์&gt;/AGENTS.md) · อ่านอย่างเดียว
+          </div>
+          <div style={{ whiteSpace: "pre-wrap", fontSize: 12.5 }}>{project}</div>
+        </div>
+      )}
       <textarea
         className="editor"
         value={content}

@@ -10,7 +10,7 @@ use crate::auth;
 use crate::config;
 use crate::error::AppError;
 use crate::guards::safe_path_in_root;
-use crate::state::{PlanFile, Workspace};
+use crate::state::{PlanFile, Store, Workspace};
 use crate::workspace as ws_mod;
 use crate::{AppState, QueuedRun};
 use serde::{Deserialize, Serialize};
@@ -458,10 +458,12 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
     };
 
     let trusted = true; // โหมด local: เจ้าของเครื่องคือ admin (auth เต็มจะมาเติมทีหลัง)
-    let workspaces = ws_mod::load_workspaces(&store);
+                        // ⚠️ รอบ #13: ต้องใช้ all_workspaces (รวม ws-default) — เดิมใช้ registry เฉยๆ →
+                        //    ws-default ไม่มีใน registry → root กลายเป็น data dir ทั้งก้อน (agent เห็นไฟล์ทุกโปรเจค!)
+    let workspaces = ws_mod::all_workspaces(&store);
     let ws_dir = ws_mod::find_ws(&workspaces, run.ws.as_deref().unwrap_or(""))
         .map(|w| PathBuf::from(&w.dir))
-        .unwrap_or_else(|| config.read().data_dir.clone());
+        .unwrap_or_else(|| ws_mod::default_dir(&store));
 
     // ---- key ของ run นี้ (รายแชท — ไม่เขียนทับ config กลาง) ----
     let use_key: Option<String> = match run.api_key.clone().filter(|k| !k.trim().is_empty()) {
@@ -649,8 +651,9 @@ pub async fn get_models() -> Result<Vec<ModelInfo>, String> {
 // CIRCUIT 1/2/3 + AGENTS.md + PLAN
 // =====================================================================
 #[tauri::command]
-pub fn get_playbook(state: State<'_, AppState>) -> Value {
-    agent::playbook::playbook_summary(&state.store)
+pub fn get_playbook(state: State<'_, AppState>, ws: Option<String>) -> Value {
+    let root = ws_root(&state.store, ws.as_deref());
+    agent::playbook::playbook_summary_for(&state.store, &root)
 }
 
 #[tauri::command]
@@ -659,19 +662,50 @@ pub fn get_skills(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn get_evals(state: State<'_, AppState>) -> Value {
-    agent::evals::eval_summary(&state.store)
+pub fn get_evals(state: State<'_, AppState>, ws: Option<String>) -> Value {
+    let root = ws_root(&state.store, ws.as_deref());
+    agent::evals::eval_summary_for(&state.store, &root)
+}
+
+/// root dir ของ workspace (ไม่ระบุ = โฟลเดอร์เริ่มต้น `<data_dir>/general`)
+/// ⚠️ รอบ #13: ทุก state ต่อโปรเจค (AGENTS.md/memory/playbook/evals) ผูกกับ root นี้
+fn ws_root(store: &Store, ws: Option<&str>) -> PathBuf {
+    let key = ws.unwrap_or("").trim();
+    if key.is_empty() {
+        return ws_mod::default_dir(store);
+    }
+    let list = ws_mod::all_workspaces(store);
+    ws_mod::find_ws(&list, key)
+        .map(|w| PathBuf::from(&w.dir))
+        .unwrap_or_else(|| ws_mod::default_dir(store))
 }
 
 #[tauri::command]
-pub fn get_agents_rules(state: State<'_, AppState>) -> Value {
-    json!({ "content": state.store.read_agents_rules().unwrap_or_default() })
+pub fn get_agents_rules(state: State<'_, AppState>, ws: Option<String>) -> Value {
+    let root = ws_root(&state.store, ws.as_deref());
+    // ย้ายกฎแบบ global (เดิม) เข้า scope ของโปรเจคนี้ (ครั้งเดียวทั้งระบบ)
+    state.store.migrate_legacy_scope_state(&root);
+    json!({
+        "content": state.store.read_scope_agents_rules(&root).unwrap_or_default(),
+        "project": state.store.read_project_agents_rules(&root).unwrap_or_default(),
+    })
 }
 
 #[tauri::command]
-pub fn set_agents_rules(state: State<'_, AppState>, content: String) -> Result<Value, String> {
-    state.store.write_agents_rules(&content).map_err(err_msg)?;
-    Ok(json!({ "content": state.store.read_agents_rules().unwrap_or_default() }))
+pub fn set_agents_rules(
+    state: State<'_, AppState>,
+    ws: Option<String>,
+    content: String,
+) -> Result<Value, String> {
+    let root = ws_root(&state.store, ws.as_deref());
+    state.store.migrate_legacy_scope_state(&root);
+    state
+        .store
+        .write_agents_rules_for(&root, &content)
+        .map_err(err_msg)?;
+    Ok(json!({
+        "content": state.store.read_scope_agents_rules(&root).unwrap_or_default(),
+    }))
 }
 
 #[tauri::command]

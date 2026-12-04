@@ -9,6 +9,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 pub const EVALS_CAP: usize = 20;
 pub const EVAL_INJECT_TOK: u64 = 300;
@@ -47,8 +48,37 @@ pub fn save_evals(store: &Store, list: &[EvalEntry]) {
     let _ = store.save_evals(list);
 }
 
-/// เพิ่ม checklist (หรือ bump ถ้าคล้าย) → (bumped, entry)
-pub fn add_eval(store: &Store, raw_keywords: &[String], raw_check: &[String]) -> (bool, EvalEntry) {
+// ---------------------------------------------------------------------
+// PROJECT SCOPE (รอบ #13) — checklist ของแต่ละโปรเจคแยกกัน
+// ---------------------------------------------------------------------
+
+/// checklist ของ scope นี้ (ไม่มี = ว่าง)
+pub fn load_evals_for(store: &Store, root: &Path) -> Vec<EvalEntry> {
+    store.load_evals_for(root)
+}
+
+pub fn save_evals_for(store: &Store, root: &Path, list: &[EvalEntry]) {
+    let _ = store.save_evals_for(root, list);
+}
+
+/// เพิ่ม checklist (หรือ bump ถ้าคล้าย) → (bumped, entry) — ของ scope นี้
+pub fn add_eval_for(
+    store: &Store,
+    root: &Path,
+    raw_keywords: &[String],
+    raw_check: &[String],
+) -> (bool, EvalEntry) {
+    let (bumped, entry, list) = curate_eval(raw_keywords, raw_check, load_evals_for(store, root));
+    save_evals_for(store, root, &list);
+    (bumped, entry)
+}
+
+/// หัวใจของ eval curator — คืน (bumped, entry, list ใหม่)
+fn curate_eval(
+    raw_keywords: &[String],
+    raw_check: &[String],
+    mut list: Vec<EvalEntry>,
+) -> (bool, EvalEntry, Vec<EvalEntry>) {
     let joined = raw_keywords.join(" ");
     let mut keywords: Vec<String> = task_words(&joined);
     keywords.dedup();
@@ -64,13 +94,11 @@ pub fn add_eval(store: &Store, raw_keywords: &[String], raw_check: &[String]) ->
         *s = s.chars().take(80).collect();
     }
 
-    let mut list = load_evals(store);
     if let Some(found) = list.iter_mut().find(|e| jac(&keywords, &e.keywords) >= 0.5) {
         found.usage_count += 1;
         found.last_seen = super::playbook::now_ms();
         let entry = found.clone();
-        save_evals(store, &list);
-        return (true, entry);
+        return (true, entry, list);
     }
 
     let entry = EvalEntry {
@@ -93,14 +121,20 @@ pub fn add_eval(store: &Store, raw_keywords: &[String], raw_check: &[String]) ->
         });
         list.truncate(EVALS_CAP);
     }
+    (false, entry, list)
+}
+
+/// เพิ่ม checklist (หรือ bump ถ้าคล้าย) → (bumped, entry)
+pub fn add_eval(store: &Store, raw_keywords: &[String], raw_check: &[String]) -> (bool, EvalEntry) {
+    let (bumped, entry, list) = curate_eval(raw_keywords, raw_check, load_evals(store));
     save_evals(store, &list);
-    (false, entry)
+    (bumped, entry)
 }
 
 /// เลือก eval ที่ "งานคล้ายกัน" (intersection ของคำ × 10 + usage) → ข้อความ inject
-pub fn load_evals_for_task(store: &Store, task: &str) -> String {
+pub fn load_evals_for_task(store: &Store, root: &Path, task: &str) -> String {
     let ws = task_words(task);
-    let all = load_evals(store);
+    let all = load_evals_for(store, root);
     let mut scored: Vec<(f64, &EvalEntry)> = all
         .iter()
         .map(|e| {
@@ -139,6 +173,11 @@ pub fn load_evals_for_task(store: &Store, task: &str) -> String {
 
 /// สรุป KPI: จำนวน run ที่สำเร็จ + เฉลี่ย token ต่อ run
 pub fn eval_summary(store: &Store) -> Value {
+    eval_summary_for(store, &store.dir)
+}
+
+/// สรุป KPI ของ scope นี้ (checklist แยกต่อโปรเจค)
+pub fn eval_summary_for(store: &Store, root: &Path) -> Value {
     let events = store.load_events();
     let mut ok = 0u64;
     let mut total_tok = 0u64;
@@ -149,7 +188,7 @@ pub fn eval_summary(store: &Store) -> Value {
         }
     }
     let avg = if ok > 0 { (total_tok / ok) as u64 } else { 0 };
-    let evals: Vec<Value> = load_evals(store)
+    let evals: Vec<Value> = load_evals_for(store, root)
         .iter()
         .map(|e| {
             json!({

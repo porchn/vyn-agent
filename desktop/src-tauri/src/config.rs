@@ -46,7 +46,7 @@ impl Default for Config {
             max_history_chars: 1_200,
             max_history_total_chars: 8_000,
             keep_tool_results: 2,
-            trim_old_tool_chars: 300,
+            trim_old_tool_chars: 200,
             data_dir: crate::state::resolve_data_dir(),
         }
     }

@@ -16,6 +16,9 @@ agent_checkpoints.json
 # ---- โฟลเดอร์เริ่มต้นของแชททั่วไป (data_dir/general) ----
 general/
 
+# ---- state ต่อ scope ของแต่ละโปรเจค (data_dir/projects) ----
+projects/
+
 # ---- generated output ----
 reports/
 

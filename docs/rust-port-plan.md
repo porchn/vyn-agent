@@ -154,7 +154,7 @@ desktop/src-tauri/src/
 │   │   ├── memory.rs    ← memory_save, memory_recall
 │   │   ├── plan.rs      ← save_plan, plan_done
 │   │   └── create.rs    ← tool_create + รัน custom tool
-│   ├── prompt.rs        ← SYSTEM_PROMPT + CODE_RULES + TOOL_RULES + SPARK_RULES
+│   ├── prompt.rs        ← SYSTEM_PROMPT + CODE_SYSTEM_PROMPT + TOOL_RULES + SPARK_RULES
 │   ├── playbook.rs      ← circuit 1: event log → Reflector → Curator → inject
 │   ├── evals.rs         ← circuit 3: eval curator + dedupe + inject
 │   ├── skills.rs        ← circuit 2: skills/index.json + live-spec injection
@@ -1328,6 +1328,88 @@ msg-error · composer · tool-row · editor-head/status · modal head/body/foot 
 | `src/agent/prompt.rs` (tests) | `project_block_*` 2 |
 | `test-affect.js` · `test-affect-llm.js` · `test-tools.js` | คู่กับ Rust ทุกจุด (35 · 38 · 31 ข้อ) |
 | `desktop/tools/verify-round12.mjs` | CDP บนแอปที่ติดตั้งแล้ว — เป้าหมายยังอยู่หลังบ่น · ไม่ถามว่าอยู่โปรเจกต์ไหน · `file_read` แบ่งหน้า |
+
+### 9.19 🔒 แยก state ต่อโปรเจค + 🪙 ลดโทเคน (รอบ 13)
+
+คำขอผู้ใช้: **"ใช้โทเคนเยอะมากๆ เกินความจำเป็น"** + **"จำงานข้ามโปรเจกต์ — agent ควรรู้แค่หน้าที่ตัวเองในแต่ละโปรเจกต์"**
+(ตัดสินใจร่วม: แยกครบ AGENTS.md + memory + playbook + eval + root · เป้า ~1,800 tok/ครั้ง · file_read 8,000 ตัวอักษร/หน้า)
+
+#### หลักฐาน (วัดจริง ไม่เดา)
+
+| ช่องทางที่ทำให้ "ข้ามโปรเจกต์" | หลักฐาน |
+|---|---|
+| A · `AGENTS.md` เดียวทั้งแอป | `state.rs` เดิม `agents_file() = data_dir/AGENTS.md` → ไฟล์เดียว inject ทุกโปรเจกต์ (ไฟล์จริงของผู้ใช้เขียนว่า *"โปรเจคปัจจุบันประกอบด้วย: reports/game.js, reports/index.html"* → ตรงกับอาการเป๊ะ) |
+| B · root ของ default workspace ผิด | `commands.rs::start_run` ใช้ `load_workspaces()` (registry เท่านั้น) → `ws-default` ไม่มีใน registry → root = data dir ทั้งก้อน (agent เห็น `agent_workspaces.json` ของทุกโปรเจกต์) |
+| C · memory / playbook / evals global | `state.rs` เดิม `load_memory()` / `load_playbook()` / `load_evals()` อ่านจาก data dir เดียว ไม่มี scope |
+
+| ชิ้นที่กินโทเคน (วัดด้วย `desktop/tools/measure-prompt-tokens.mjs`) | เดิม | ใหม่ |
+|---|---|---|
+| tool schema (code mode, 15 tools) | 2,262 tok | **1,016 tok** |
+| system prompt (research) | 1,515 chars | 1,515 chars (แยกชุด code = 1,043 chars) |
+| `file_read` ต่อครั้ง | 20,000 chars (5,000 tok) | **8,000 chars (2,000 tok)** |
+| run 8 step จริง (`agent-events.jsonl`) | 51,986 tok | ≈ 33,000 tok |
+
+#### แก้ 2 เรื่อง (parity Rust ↔ JS ทุกตัวอักษร)
+
+**1) แยก state ต่อโปรเจค — scope มาจาก root dir**
+
+```
+scope_key(root) = sanitize(basename(root)) + "-" + md5(normalized_path)[0..8]
+ตัวอย่าง: general-1a2b3c4d · Game-Core-Engine-9f8e7d6c
+เก็บที่: <data_dir>/projects/<scope_key>/{AGENTS.md, .agent_memory.json, agent_playbook.json, agent_evals.json}
+```
+
+| ไฟล์ | Rust | JS |
+|---|---|---|
+| scope key + path | `state.rs` → `scope_key()` / `scope_dir()` / `read_scope_json()` / `write_scope_json()` | `research-agent.js` → `scopeKey()` / `scopeDir()` / `scopePath()` |
+| AGENTS.md | `state.rs` → `read_agents_rules_for()` = `<root>/AGENTS.md` + `<scope>/AGENTS.md` | `research-agent.js` → `loadAgentsRules(root)` |
+| memory | `exec.rs` → `load_memory_for(&ctx.root)` | `research-agent.js` → `loadMemory(root)` |
+| playbook | `playbook.rs` → `load_playbook_for()` / `add_rule_for()` (seed = global, กฎที่เรียนรู้ = scope) | `research-agent.js` → `loadPlaybookFor()` / `addRule(…, root)` |
+| evals | `evals.rs` → `load_evals_for()` / `add_eval_for()` | `research-agent.js` → `loadEvalsFor()` / `addEval(…, root)` |
+| root ของ default ws | `commands.rs` → `all_workspaces()` (มี ws-default → `<data_dir>/general`) | `server.js` → `wsRootOf(req)` = `?ws=<id>` |
+| คำสั่ง UI | `commands.rs` → `get/set_agents_rules(ws)` · `get_playbook(ws)` · `get_evals(ws)` | `server.js` → `/api/agents?ws=` · `/api/playbook?ws=` · `/api/evals?ws=` |
+
+- **global tier เหลือแค่ seed rule** (id ขึ้นต้น `seed-` = กฎ provider/web ทั่วไป) · กฎที่ reflector เรียนรู้ (id `r-…`) เขียนลง scope ของโปรเจคนั้น
+- **migration ครั้งเดียวทั้งระบบ**: `<data_dir>/AGENTS.md` (เดิม) + playbook เดิม + memory เดิม → คัดลอกเข้า scope แรกที่รัน (marker `projects/_legacy_migrated`) → กฎของโปรเจคเดียวไม่รั่วไปทุกโปรเจค แต่ของเดิมไม่หาย
+- **skills / checkpoints ยัง global** (เครื่องมือที่ผู้ใช้สร้างเอง = ของส่วนตัว ไม่ใช่เนื้อหาของโปรเจค)
+
+**2) ลดโทเคน**
+
+| มาตรการ | เดิม | ใหม่ |
+|---|---|---|
+| tool schema | description ยาว 15 tools (2,262 tok) | ย่อ + ตัด `get_datetime` + ตัด description ของ param ที่ชื่อบอกชัด → **1,016 tok** |
+| system prompt | research เดียว + `CODE_RULES` ต่อท้าย | แยก `CODE_SYSTEM_PROMPT` (1,043 chars) กับ `MEMBER_CODE_SYSTEM_PROMPT` |
+| `Active project workspace` | มี (ซ้ำกับ `== PROJECT ==`) | ตัดออกทั้งคู่ |
+| `== PROJECT ==` | 40 ไฟล์ | 20 ไฟล์ |
+| `file_read` | 20,000 / max 40,000 | **8,000 / max 16,000** |
+| trim ผล tool เก่า | 300 chars | 200 chars |
+| หน้าต่าง AFFECT | หัว 3 + ท้าย 12 (≤6,000) | หัว 3 + ท้าย 8 (≤5,000) |
+
+#### เทสต์
+
+| ไฟล์ | อะไร |
+|---|---|
+| `src/state.rs` (tests) | scope key นิ่ง/แยก scope · separator normalize · memory แยก scope · playbook seed+learned แยก scope · AGENTS.md แยก scope + migrate ครั้งเดียว · memory legacy migrate |
+| `src/agent/tools.rs` (tests) | จำนวน tool = code 14 / research 12 + ไม่มี `get_datetime` |
+| `src/agent/exec.rs` (tests) | `FILE_READ_CHARS` = 8,000 / max 16,000 · รายการระดับบน ≤ 20 |
+| `test-playbook.js` · `test-evals.js` · `test-tier1.js` · `test-codemode.js` · `test-affect-llm.js` | ปรับให้เข้ากับ scope + ค่าใหม่ |
+| `desktop/tools/parity-check.mjs` | tool description **ทุกตัว** ต้องตรงกัน + ค่าคงที่ + scope + route ฝั่ง server |
+| `desktop/tools/verify-round13.mjs` | CDP บนแอปจริง — scope แยกจริง · step-1 token · file_read 8,000/หน้า |
+
+#### ผลวัดบนแอปจริง (CDP · `verify-round13.mjs` → **ผ่าน 34 · ไม่ผ่าน 0**)
+
+| จุด | ผล |
+|---|---|
+| step-1 input | **1,902 tok** (AFFECT LLM ตอบว่าง → ไม่ inject session focus) · **2,157 tok** (AFFECT LLM ตอบได้ → inject `SESSION FOCUS` + goal ~260 tok) — เดิม ~3,951 |
+| tool schema | 1,016 tok (เดิม 2,262) = 47% ของ step-1 |
+| `file_read` หน้าแรก | `### FILE big.txt (chars 0-8000 of 58889)` (เดิม 20,000) |
+| scope แยกจริง | scope A = `general-da41eec9` · scope B = `thai-agentic-r13-projb-4f9bc576` → marker ของ A อยู่แค่ scope A |
+| รันจริงในโปรเจค B | อ่านไฟล์ของ B ได้ (`R13-PROJB-FILE-DDD`) · ไม่เห็น marker ของ A · ไฟล์ state ของ B อยู่แค่ scope B |
+| default workspace | `list_tree(ws-default)` = `[]` (ไม่เห็นไฟล์ของ data dir) |
+| ความสะอาด | ลบแชทที่สคริปต์สร้างหมด (left=[]) · คืน settings เดิม · คืน registry เดิม · ล้างไฟล์/โฟลเดอร์ทดสอบ |
+
+> หมายเหตุ: โปรเจค B ในการทดสอบเป็น **โฟลเดอร์จำลองใน `%TEMP%`** ที่ลงทะเบียนผ่าน store → UI รู้จัก workspace ทันที
+> (ถ้าเรียกคำสั่ง `add_workspace` ตรง ๆ แต่ไม่ผ่าน store รายการ workspace ใน UI จะไม่รีเฟรช → `sessionWorkspaceId()` ตกไปใช้ `ws-default` → agent รันผิดโฟลเดอร์)
 
 ## 10. คำสั่งที่ใช้ตรวจงาน (copy-ready)
 

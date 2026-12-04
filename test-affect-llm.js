@@ -202,7 +202,7 @@ check("buildUserContent ว่างไม่มีประวัติ", () =>
   assert.ok(c.includes("สวัสดี"));
 });
 
-check("buildUserContent เก็บทั้งหมดเมื่อแชทสั้น (หัว 3 + ท้าย 12 ครอบคลุม)", () => {
+check("buildUserContent เก็บทั้งหมดเมื่อแชทสั้น (หัว 3 + ท้าย 8 ครอบคลุม)", () => {
   const recent = [];
   for (let i = 0; i < 10; i++) recent.push(["user", "m" + i]);
   const c = buildUserContent("ใหม่", recent);
@@ -340,8 +340,8 @@ check("ค่าคงที่ตรงกับสเปก", () => {
   assert.strictEqual(CACHE_MAX, 100);
   assert.strictEqual(RECENT_CTX_MSGS, 3);
   assert.strictEqual(CTX_HEAD_MSGS, 3);
-  assert.strictEqual(CTX_TAIL_MSGS, 12);
-  assert.strictEqual(CTX_TOTAL_CHARS, 6000);
+  assert.strictEqual(CTX_TAIL_MSGS, 8);
+  assert.strictEqual(CTX_TOTAL_CHARS, 5000);
   assert.strictEqual(RECENT_CTX_CHARS, 400);
   assert.strictEqual(NEW_MSG_CHARS, 1000);
   assert.strictEqual(AFFECT_PROMPT_VERSION, "v2");

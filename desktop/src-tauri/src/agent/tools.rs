@@ -21,76 +21,74 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 
 /// tool ของโหมด research (ใช้ได้ทุกโหมด)
+/// ⚠️ รอบ #13: description ย่อสั้นลง (schema ถูกส่งทุก step → ลดที่นี่ได้เลย)
+///    · ตัด get_datetime ออก (มีวันที่ใน system prompt แล้ว)
+///    · parameter ที่ชื่อบอกชัดแล้ว ไม่ต้องมี description (เช่น path/content/query)
+///    ต้องตรงกับ TOOL_SPECS ใน research-agent.js ทุกตัวอักษร
 pub fn base_specs() -> Vec<Value> {
     vec![
         spec(
             "web_search",
-            "Search the web. Use this FIRST before fetching. Returns titles, URLs and short summaries of top results. For finding sources on a topic.",
-            json!({ "query": { "type": "string", "description": "Search query, English works best" } }),
+            "Search the web. Use first, then web_fetch the best results.",
+            json!({ "query": { "type": "string" } }),
             &["query"],
         ),
         spec(
             "web_fetch",
-            "Fetch a webpage by URL and return its text content (truncated). Use after web_search to read a promising source in detail. Only http/https URLs.",
-            json!({ "url": { "type": "string", "description": "Full URL starting with http:// or https://" } }),
+            "Fetch a URL and return its text (truncated). http/https only.",
+            json!({ "url": { "type": "string" } }),
             &["url"],
         ),
         spec(
-            "get_datetime",
-            "Get the current date/time and timezone. Cheap and instant — use it to judge how recent a source is before trusting it.",
-            json!({}),
-            &[],
-        ),
-        spec(
             "calculator",
-            "Evaluate ONE math expression exactly (floating point). Supports + - * / % and ** (power), parentheses. ALWAYS use this for any arithmetic; never compute in your head.",
-            json!({ "expression": { "type": "string", "description": "e.g. \"(1200 * 1.07) / 3\"" } }),
+            "Evaluate ONE arithmetic expression exactly. Always use this for math.",
+            json!({ "expression": { "type": "string" } }),
             &["expression"],
         ),
         spec(
             "js_eval",
-            "Run short JavaScript offline in a hardened sandbox (hard limit 5s) and receive its console output. The sandbox has NO filesystem, NO network, NO require/process — only plain JS builtins (Math, JSON, Date, Array, Object, Map, Set, ...). Use for text processing, date math, unit conversion, JSON manipulation, quick simulations — anything beyond one-line arithmetic. Your code MUST console.log() the results.",
-            json!({ "code": { "type": "string", "description": "JavaScript source. Only plain JS builtins — require/process/fs/network are NOT available. End with console.log(...)" } }),
+            "Run short JS offline (5s limit, no fs/network). End with console.log().",
+            json!({ "code": { "type": "string", "description": "end with console.log()" } }),
             &["code"],
         ),
         spec(
             "file_write",
-            "Save a text file (markdown/txt/json/csv) into the \"reports/\" folder of the project. Paths outside reports/ are rejected. Use it when the user asks to keep the full report or the note is too long for chat.",
+            "Write a text file into the project's reports/ folder.",
             json!({
-                "path": { "type": "string", "description": "relative path inside reports/, e.g. \"webgpu-2026.md\"" },
-                "content": { "type": "string", "description": "Full file content" }
+                "path": { "type": "string", "description": "path inside reports/" },
+                "content": { "type": "string" }
             }),
             &["path", "content"],
         ),
         spec(
             "file_read",
-            "Read a text file from the project directory. Large files come back page by page: pass \"offset\" (a character position) to continue where the previous read stopped, and use the \"next offset\" hint at the end of the result. Use file_grep to find a line number, then file_read with offset to reach that part of a big file.",
+            "Read a project file. Large files come back paged: pass offset to continue.",
             json!({
-                "path": { "type": "string", "description": "Relative path, e.g. reports/webgpu-2026.md" },
-                "offset": { "type": "integer", "description": "Character offset to start from (default 0). Use the 'next offset' hint from a previous read." },
-                "limit": { "type": "integer", "description": "How many characters to read (default 20000, max 40000)" }
+                "path": { "type": "string" },
+                "offset": { "type": "integer" },
+                "limit": { "type": "integer", "description": "default 8000, max 16000" }
             }),
             &["path"],
         ),
         spec(
             "memory_save",
-            "Persist ONE important fact to long-term memory (survives across sessions). key = short unique label (e.g. 'user-birthday'), note = the fact itself. Replaces a note with the same key. Use sparingly — only genuinely useful facts the user gives you, never trivia.",
+            "Save one important fact to long-term memory (survives sessions).",
             json!({
-                "key": { "type": "string", "description": "short unique label, e.g. 'user-name'" },
-                "note": { "type": "string", "description": "the fact to remember" }
+                "key": { "type": "string" },
+                "note": { "type": "string" }
             }),
             &["key", "note"],
         ),
         spec(
             "memory_recall",
-            "Search long-term memory by keywords (matches keys and contents). Check 'Known memory keys' in your instructions first — only call this when a key looks relevant to the current task.",
-            json!({ "query": { "type": "string", "description": "keywords, e.g. 'user name'" } }),
+            "Search long-term memory by keywords.",
+            json!({ "query": { "type": "string" } }),
             &["query"],
         ),
         spec(
             "research_subagent",
-            "Delegate ONE focused research sub-topic to a fresh sub-agent that has its own clean context. Use SPARINGLY — only when the task clearly needs it: the question splits into 2+ truly independent subtopics (e.g. compare different platforms), or a source needs deep investigation that would flood the main context. For simple, focused questions, do NOT call this — research directly with web_search/web_fetch yourself. Returns only a short report; the sub-agent's step-by-step work is hidden.",
-            json!({ "brief": { "type": "string", "description": "Self-contained research brief: sub-topic, what to find out, and any context the sub-agent needs (it cannot see the main conversation)" } }),
+            "Delegate one focused research sub-topic to a clean sub-agent. Use rarely.",
+            json!({ "brief": { "type": "string", "description": "self-contained brief" } }),
             &["brief"],
         ),
     ]
@@ -101,19 +99,19 @@ pub fn project_read_specs() -> Vec<Value> {
     vec![
         spec(
             "file_list",
-            "List files and folders in the currently selected project directory. Use this first to understand the project structure and discover exact relative paths before file_read. Hidden/system folders, dependencies, build output, and secrets are omitted. Read-only; never accesses outside the selected project.",
+            "List files/folders in the project. Start here to learn the structure.",
             json!({
-                "path": { "type": "string", "description": "Optional relative folder to inspect; omit or use . for the project root" },
-                "maxDepth": { "type": "integer", "description": "Optional depth from 1 to 4; defaults to 2" }
+                "path": { "type": "string" },
+                "maxDepth": { "type": "integer", "description": "1-4, default 2" }
             }),
             &[],
         ),
         spec(
             "file_grep",
-            "Search text files in the currently selected project directory (regex, case-insensitive by default) for a pattern. Use to find relevant code or configuration; results are relative path:line matches. Secret files, hidden/system folders, dependencies, and build output are skipped. Read-only; never accesses outside the selected project.",
+            "Regex search in project text files. Returns path:line matches.",
             json!({
-                "pattern": { "type": "string", "description": "Regular expression to search for" },
-                "include": { "type": "string", "description": "Optional filename glob filter, e.g. *.js" }
+                "pattern": { "type": "string" },
+                "include": { "type": "string", "description": "filename glob, e.g. *.js" }
             }),
             &["pattern"],
         ),
@@ -125,21 +123,21 @@ pub fn code_specs() -> Vec<Value> {
     vec![
         spec(
             "run_command",
-            "Run a compile, test, or development command inside a disposable Docker sandbox for the currently selected project. Only the selected project is mounted; the container has no network by default, a read-only system filesystem, reduced capabilities, and resource/time limits. Available to admins only. Use only when the user asks to run or verify code. Do not use Docker commands or request privileged mode.",
+            "Run a compile/test command in a disposable Docker sandbox (admin only).",
             json!({
-                "command": { "type": "string", "description": "Shell command to run, e.g. `node test-mock.js`" },
-                "timeoutMs": { "type": "number", "description": "Optional timeout in ms, default 120000, max 600000" }
+                "command": { "type": "string" },
+                "timeoutMs": { "type": "number", "description": "default 120000, max 600000" }
             }),
             &["command"],
         ),
         spec(
             "file_edit",
-            "Edit a text file in the project by exact string replacement. oldString must match the file EXACTLY (including indentation) and be unique; if it matches multiple places provide more surrounding context or set replace_all:true. Prefer several small edits over rewriting whole files.",
+            "Replace an exact string in a project file (oldString -> newString).",
             json!({
-                "path": { "type": "string", "description": "File path relative to the project directory" },
-                "oldString": { "type": "string", "description": "Exact text to find (must be unique in the file unless replace_all)" },
-                "newString": { "type": "string", "description": "Replacement text (must differ from oldString)" },
-                "replace_all": { "type": "boolean", "description": "Replace every occurrence of oldString" }
+                "path": { "type": "string" },
+                "oldString": { "type": "string", "description": "exact text, must be unique" },
+                "newString": { "type": "string" },
+                "replace_all": { "type": "boolean" }
             }),
             &["path", "oldString", "newString"],
         ),
@@ -150,13 +148,13 @@ pub fn code_specs() -> Vec<Value> {
 pub fn tool_create_spec() -> Value {
     spec(
         "tool_create",
-        "Create a NEW persistent custom tool from JS code you write, e.g. a specific API caller or data transform that none of your existing tools cover. The tool must read its arguments as JSON from process.argv[2] and print exactly ONE JSON object to stdout. It is test-run once with test_args before registration — broken tools are rejected and nothing is registered. Registered tools persist across runs and appear as extra functions ('[custom tool] ...'). Check your tools list first; do not rebuild what already exists.",
+        "Create a persistent custom tool from JS: args from process.argv[2], print one JSON object. Test-run before registering.",
         json!({
-            "name": { "type": "string", "description": "snake_case tool name, e.g. thai_lottery_check (must NOT collide with built-ins)" },
-            "description": { "type": "string", "description": "What it does + when to use it (< 200 chars)" },
-            "code": { "type": "string", "description": "Full JS source (Node), max 10000 chars" },
-            "test_args": { "type": "object", "description": "Example args used for the mandatory test run" },
-            "params": { "type": "object", "description": "Optional JSON-schema of its arguments (object type)" }
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "code": { "type": "string", "description": "JS source, max 10000 chars" },
+            "test_args": { "type": "object", "description": "example args" },
+            "params": { "type": "object" }
         }),
         &["name", "description", "code"],
     )
@@ -167,17 +165,17 @@ pub fn plan_specs() -> Vec<Value> {
     vec![
         spec(
             "save_plan",
-            "PLAN / SPEC MODE: save the plan (or the spec) so the user can approve it. Call exactly once with title + steps (3-8), then end with a short 'ready for approval' message. Writing the plan only in your reply does NOT create the approval card — it MUST go through this tool. Do NOT execute anything.",
+            "PLAN / SPEC MODE: save the plan so the user can approve it. Call once with title + steps (3-8), then end with a 'ready for approval' message.",
             json!({
-                "title": { "type": "string", "description": "Short plan title" },
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Ordered steps (3-8), each concrete and checkable" }
+                "title": { "type": "string" },
+                "steps": { "type": "array", "items": { "type": "string" } }
             }),
             &["title", "steps"],
         ),
         spec(
             "plan_done",
-            "Mark one step of the APPROVED plan as complete. Call right after finishing that step so the user sees live progress.",
-            json!({ "step": { "type": "integer", "description": "Step number, 1-based" } }),
+            "Mark one step of the APPROVED plan as complete.",
+            json!({ "step": { "type": "integer" } }),
             &["step"],
         ),
     ]
@@ -187,8 +185,8 @@ pub fn plan_specs() -> Vec<Value> {
 pub fn skill_load_spec() -> Value {
     spec(
         "skill_load",
-        "Load the full usage of a skill listed in the SKILL CATALOG. Returns its arguments schema and makes it callable as a tool in this same run. Call this BEFORE using a skill you only know by name.",
-        json!({ "name": { "type": "string", "description": "Skill name exactly as listed in the catalog" } }),
+        "Load the full usage of a skill from the SKILL CATALOG, making it callable in this run.",
+        json!({ "name": { "type": "string" } }),
         &["name"],
     )
 }
@@ -428,6 +426,25 @@ mod tests {
         assert!(!valid_tool_name("Thai_tool")); // ขึ้นต้นด้วยตัวใหญ่
         assert!(!valid_tool_name("tool-with-dash"));
         assert!(!valid_tool_name("1tool"));
+    }
+
+    /// รอบ #13: ตัด get_datetime ออก → code 14 tools / research 12 (ตรงกับ test-codemode.js)
+    #[test]
+    fn tool_counts_match_js_after_token_diet() {
+        let opts = ToolOptions {
+            trusted: true,
+            ..Default::default()
+        };
+        let code = get_tools("code", &opts, &[]);
+        let research = get_tools("research", &opts, &[]);
+        assert_eq!(code.len(), 14, "code mode");
+        assert_eq!(research.len(), 12, "research mode");
+        assert!(!code
+            .iter()
+            .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("get_datetime")));
+        assert!(!research
+            .iter()
+            .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("get_datetime")));
     }
 
     #[test]

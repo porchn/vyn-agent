@@ -11,6 +11,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 pub const EVENTS_CAP: usize = 500;
 pub const PLAYBOOK_CAP: usize = 50;
@@ -112,14 +113,45 @@ pub fn save_playbook(store: &Store, rules: &[Rule]) {
     });
 }
 
-/// Curator — เพิ่มกฎใหม่ หรือ bump ถ้าซ้ำ (Jaccard ≥ 0.6)
+// ---------------------------------------------------------------------
+// PROJECT SCOPE (รอบ #13) — กฎของแต่ละโปรเจคแยกกัน
+//   global เก็บแค่ seed rule (id ขึ้นต้น "seed-") = กฎ provider/web ทั่วไป
+//   กฎที่เรียนรู้ (id "r-…") → อยู่ใน scope ของโปรเจคที่เรียนรู้เท่านั้น
+// ---------------------------------------------------------------------
+
+/// กฎของ scope นี้ = seed (global) + กฎที่เรียนรู้ในโปรเจคนี้
+pub fn load_playbook_for(store: &Store, root: &Path) -> Vec<Rule> {
+    let file = store.load_playbook_for(root);
+    if !file.rules.is_empty() {
+        return file.rules;
+    }
+    // ยังไม่มี seed ในไฟล์ global → สร้าง seed ครั้งเดียว
+    let seeds = seed_rules();
+    let _ = store.save_playbook(&crate::state::PlaybookFile {
+        rules: seeds.clone(),
+        cap: Some(PLAYBOOK_CAP),
+    });
+    seeds
+}
+
+/// บันทึกกฎของ scope นี้ (seed rule ไม่ถูกเขียนซ้ำ — อยู่ไฟล์ global)
+pub fn save_playbook_for(store: &Store, root: &Path, rules: &[Rule]) {
+    let _ = store.save_playbook_rules_for(
+        root,
+        &crate::state::PlaybookFile {
+            rules: rules.to_vec(),
+            cap: Some(PLAYBOOK_CAP),
+        },
+    );
+}
+
+/// หัวใจของ Curator — เพิ่มกฎใหม่ หรือ bump ถ้าซ้ำ (Jaccard ≥ 0.6)
 /// คืน Some((bumped, rule)) หรือ None ถ้ากฎว่าง
-pub fn add_rule(store: &Store, raw_text: &str, tag: &str) -> Option<(bool, Rule)> {
+fn curate(rules: &mut Vec<Rule>, raw_text: &str, tag: &str) -> Option<(bool, Rule)> {
     let rule_text = scrub_rule(raw_text);
     if rule_text.is_empty() {
         return None;
     }
-    let mut rules = load_playbook(store);
     let a = tokens(&rule_text);
 
     let found_idx = rules
@@ -158,7 +190,6 @@ pub fn add_rule(store: &Store, raw_text: &str, tag: &str) -> Option<(bool, Rule)
         false
     };
 
-    save_playbook(store, &rules);
     let rule = if bumped {
         rules
             .iter()
@@ -171,10 +202,26 @@ pub fn add_rule(store: &Store, raw_text: &str, tag: &str) -> Option<(bool, Rule)
     Some((bumped, rule))
 }
 
+/// Curator — เพิ่มกฎใหม่ หรือ bump ถ้าซ้ำ (Jaccard ≥ 0.6) [ระดับ global]
+pub fn add_rule(store: &Store, raw_text: &str, tag: &str) -> Option<(bool, Rule)> {
+    let mut rules = load_playbook(store);
+    let out = curate(&mut rules, raw_text, tag);
+    save_playbook(store, &rules);
+    out
+}
+
+/// Curator — กฎที่เรียนรู้ถูกเขียนลง scope ของโปรเจคนี้เท่านั้น
+pub fn add_rule_for(store: &Store, root: &Path, raw_text: &str, tag: &str) -> Option<(bool, Rule)> {
+    let mut rules = load_playbook_for(store, root);
+    let out = curate(&mut rules, raw_text, tag);
+    save_playbook_for(store, root, &rules);
+    out
+}
+
 /// เลือกกฎที่เกี่ยวกับงาน → ข้อความสำหรับ inject เข้า system prompt
 /// (คะแนน = overlap×10 + min(usageCount,5) + ความสด 7 วัน, สูงสุด 5 กฎ, งบ ~400 tok)
-pub fn load_playbook_for_task(store: &Store, task: &str) -> String {
-    let rules = load_playbook(store);
+pub fn load_playbook_for_task(store: &Store, root: &Path, task: &str) -> String {
+    let rules = load_playbook_for(store, root);
     if rules.is_empty() {
         return String::new();
     }
@@ -217,9 +264,9 @@ pub fn load_playbook_for_task(store: &Store, task: &str) -> String {
     format!("Learned rules from past failed runs (playbook) — follow these when relevant:\n{out}")
 }
 
-/// สรุป playbook + event ล่าสุด (สำหรับ UI)
-pub fn playbook_summary(store: &Store) -> Value {
-    let rules = load_playbook(store);
+/// สรุป playbook + event ล่าสุด (สำหรับ UI) — scope ของโปรเจคปัจจุบัน
+pub fn playbook_summary_for(store: &Store, root: &Path) -> Value {
+    let rules = load_playbook_for(store, root);
     let events = store.load_events();
     let recent: Vec<Value> = events
         .iter()

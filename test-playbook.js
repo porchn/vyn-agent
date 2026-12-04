@@ -15,12 +15,17 @@ const EVENTS = path.join(tmp, "agent-events.jsonl");
 const PLAYB = path.join(tmp, "agent_playbook.json");
 process.env.AGENT_EVENTS_FILE = EVENTS;
 process.env.AGENT_PLAYBOOK_FILE = PLAYB;
+// รอบ #13: state ต่อโปรเจค (playbook/memory/evals) แยกต่อ scope → ชี้ไปที่ tmp
+process.env.AGENT_SCOPE_DIR = path.join(tmp, "projects");
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
 process.env.OPENROUTER_API_KEY = "sk-or-v1-mock-test-key"; // ไม่ใช้จริงใน world mock
 process.env.OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
 
-const { agentLoop, whenLearned, loadPlaybook, playbookSummary } = require("./research-agent.js");
+const { agentLoop, whenLearned, loadPlaybookFor, playbookSummary } = require("./research-agent.js");
+
+// root ของ "โปรเจค" ใน test นี้ = tmp (state ทั้งหมดอยู่ใน scope ของ root นี้)
+const ROOT = tmp;
 
 const RULE_TEXT = "web: If web_search returns HTTP 402, do not retry web_search. Fallback: use web_fetch directly on stable sources.";
 
@@ -70,7 +75,7 @@ global.fetch = async (url, init = {}) => {
 
   // ---- run #1: 402 สองครั้ง + reflector ถอด rule ----
   reqs = []; assistantCount = 0;
-  const ans = await agentLoop("find test thing about web_search", { depth: 0 });
+  const ans = await agentLoop("find test thing about web_search", { depth: 0, root: ROOT });
   await whenLearned();
   ok(ans.includes("final summary"), "R1 final answer");
 
@@ -83,16 +88,16 @@ global.fetch = async (url, init = {}) => {
   ok(ev.steps === 3, `R6 steps=3 (${ev.steps})`);
   ok(!/sk-or-v1-[A-Za-z0-9]{20,}/.test(JSON.stringify(ev)), "R7 secret scrubbed in events");
 
-  let pb = loadPlaybook();
+  let pb = loadPlaybookFor(ROOT);
   const learned = pb.find((r) => /Fallback: use web_fetch/.test(r.rule) && !r.rule.startsWith("seed-"));
   ok(!!learned, "R8 reflector created a rule from failed run");
   ok(learned && learned.tag === "web" && learned.usageCount === 1, `R9 rule tagged web, usageCount=1`);
 
   // ---- run #2: error เหมือนเดิม → dedupe = bump (ไม่สร้างกฎใหม่) ----
   reqs = []; assistantCount = 0;
-  await agentLoop("find test thing about web_search", { depth: 0 });
+  await agentLoop("find test thing about web_search", { depth: 0, root: ROOT });
   await whenLearned();
-  pb = loadPlaybook();
+  pb = loadPlaybookFor(ROOT);
   const countSame = pb.filter((r) => /Fallback: use web_fetch/.test(r.rule)).length;
   ok(countSame === 1, `R10 dedupe: exactly 1 copy of the rule (${countSame})`);
   const b = pb.find((r) => /Fallback: use web_fetch/.test(r.rule) && !r.rule.startsWith("seed-"));
@@ -101,7 +106,7 @@ global.fetch = async (url, init = {}) => {
 
   // ---- run #3: orchestrator ต้อง "เห็น" กฎใน system prompt จริง ----
   reqs = []; assistantCount = 0;
-  await agentLoop("find test thing about web_search", { depth: 0 });
+  await agentLoop("find test thing about web_search", { depth: 0, root: ROOT });
   await whenLearned();
   const sysReq = reqs.find((r) => (r.messages || []).some((m) => m.role === "system" && /playbook/.test(m.content)));
   const sys0 = sysReq.messages[0].content;
@@ -109,7 +114,7 @@ global.fetch = async (url, init = {}) => {
   ok(!!sysReq && /never retry the same web_search/i.test(sys0), "R14 seed rules present in system prompt too");
 
   // ---- (f) summary API ----
-  const s = playbookSummary();
+  const s = playbookSummary(ROOT);
   ok(s.rules.length >= 4 && s.events === 3, `R15 playbookSummary: ${s.rules.length} rules / ${s.events} events`);
 
   // cleanup

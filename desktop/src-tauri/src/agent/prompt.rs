@@ -16,25 +16,33 @@ Rules:
 9. Long-term memory: if the user reveals a useful personal fact (name, preferences, projects), save it once with memory_save. If "Known memory keys" are listed below and any is clearly relevant, memory_recall it. Never save trivia.
 10. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path in your answer. Use calculator (or js_eval for anything complex) for all math."#;
 
-pub const CODE_RULES: &str = r#"
-== CODE MODE ==
-- Understand before editing: file_grep/file_read first, then change ONE thing at a time.
-- Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
-- VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command (e.g. node tests, node file.js) and include the real output in your answer. If it fails, fix and re-run. A claim without command output is not allowed."#;
+/// system prompt ของโหมด code — สั้นกว่าชุด research (รอบ #13: ลดโทเคนที่ส่งทุก step)
+/// ⚠️ parity: คู่กับ CODE_SYSTEM_PROMPT ใน research-agent.js
+pub const CODE_SYSTEM_PROMPT: &str = r#"You are a careful coding agent working inside the user's project.
+Rules:
+1. Understand before editing: file_grep/file_read first, then change ONE thing at a time.
+2. Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
+3. VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command (e.g. node tests, node file.js) and include the real output in your answer. If it fails, fix and re-run. A claim without command output is not allowed.
+4. Reply in the user's language (if they ask in Thai, answer in Thai). Keep answers concise.
+5. Token thrift: never repeat an identical tool call — earlier results are still in your context. Read each result before acting. Stop as soon as you can answer well.
+6. Long-term memory: save a genuinely reusable fact with memory_save; use memory_recall only when a listed key looks relevant.
+7. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path. Use calculator (or js_eval for anything complex) for all math."#;
 
-pub const MEMBER_CODE_RULES: &str = r#"
-== CODE MODE ==
-- Understand before editing: file_grep/file_read first, then change ONE thing at a time.
-- Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
-- Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only."#;
+/// เวอร์ชันสำหรับสมาชิก (ไม่ใช่ admin) — run_command เป็น admin-only
+pub const MEMBER_CODE_SYSTEM_PROMPT: &str = r#"You are a careful coding agent working inside the user's project.
+Rules:
+1. Understand before editing: file_grep/file_read first, then change ONE thing at a time.
+2. Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
+3. Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only.
+4. Reply in the user's language (if they ask in Thai, answer in Thai). Keep answers concise.
+5. Token thrift: never repeat an identical tool call — earlier results are still in your context. Read each result before acting. Stop as soon as you can answer well.
+6. Long-term memory: save a genuinely reusable fact with memory_save; use memory_recall only when a listed key looks relevant.
+7. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path. Use calculator (or js_eval for anything complex) for all math."#;
 
 pub const TOOL_RULES: &str = r#"
 == EXTENDING YOURSELF (tool library) ==
 - When a recurring need isn't covered by existing tools, build it once with tool_create: standalone JS reading JSON args from process.argv[2], printing exactly ONE JSON object to stdout. Pass small "test_args"; the tool is test-run automatically before registration and rejected if it fails.
 - Custom tools persist in tools/ across runs and show up as extra functions prefixed "[custom tool]". Check your tools list first — never rebuild what already exists."#;
-
-/// ACTIVE PROJECT — โปรเจกต์ที่เลือกไว้ในเซสชันนี้ (ต้องตรงกับฝั่ง JS ทุกตัวอักษร)
-pub const ACTIVE_PROJECT_RULES: &str = "\n\n# Active project workspace\nA project directory is selected for this session and is available through file_list, file_read, and file_grep. Start with file_list to discover its structure; use relative paths for all project tools. Delegated sub-agents have the same project directory. Do not claim it is inaccessible unless a tool returns an access error.";
 
 /// SESSION FOCUS — ความต่อเนื่องของบทสนทนา (เหมือน SESSION_FOCUS_RULES ใน research-agent.js)
 /// ฝั่ง Rust เดิมไม่มีอันนี้เลย → โมเดลจึงไม่รู้ว่ากำลังคุยเรื่องอะไร
@@ -110,12 +118,17 @@ pub fn build_system_prompt(
     tone_block: Option<&str>,
     skill_catalog: Option<&str>,
 ) -> (String, Vec<String>) {
-    let mut system = SYSTEM_PROMPT.to_string();
+    let mut system = if mode == "code" {
+        if trusted {
+            CODE_SYSTEM_PROMPT.to_string()
+        } else {
+            MEMBER_CODE_SYSTEM_PROMPT.to_string()
+        }
+    } else {
+        SYSTEM_PROMPT.to_string()
+    };
     let mut logs: Vec<String> = Vec::new();
 
-    if project_block.is_some() {
-        system.push_str(ACTIVE_PROJECT_RULES);
-    }
     if let Some(focus) = session_focus {
         system.push_str(SESSION_FOCUS_RULES);
         system.push_str("\n\n");
@@ -138,13 +151,6 @@ pub fn build_system_prompt(
         logs.push("🧱 skill catalog injected (progressive disclosure)".to_string());
     }
 
-    if mode == "code" {
-        system.push_str(if trusted {
-            CODE_RULES
-        } else {
-            MEMBER_CODE_RULES
-        });
-    }
     if trusted {
         system.push_str(TOOL_RULES);
     } else {

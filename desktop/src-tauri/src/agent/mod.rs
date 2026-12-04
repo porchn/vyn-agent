@@ -27,7 +27,7 @@ use prompt::PlanInjection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -174,6 +174,14 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let emit = opts.emit.clone();
     let log = |line: String| emit(AgentEvent::Log(line));
 
+    // ---- root ของโปรเจคที่กำลังรัน ----
+    // ใช้ผูก state ต่อโปรเจค (AGENTS.md · memory · playbook · evals)
+    // → agent ที่อยู่โปรเจค A ไม่เห็น/ไม่เรียนรู้จากโปรเจค B (รอบ #13)
+    let root = opts
+        .root
+        .clone()
+        .unwrap_or_else(|| agent.config.read().data_dir.clone());
+
     // ---- AFFECT: แยกอารมณ์ผู้ใช้ออกจากเนื้อหางาน + เตรียมบริบทแชท ----
     // (orchestrator เท่านั้น — sub-agent ไม่ต้องรู้บริบทของแชท)
     let prepared_history: Vec<affect::Msg> = affect::prepare_session_history(
@@ -206,7 +214,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         {
             log("💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง \"โมเดลตัดอารมณ์\" แยกเพื่อความเร็ว".to_string());
         }
-        // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 12) ทำใน build_user_content
+        // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 8) ทำใน build_user_content
         let recent: Vec<(String, String)> = prepared_history.clone();
         match affect_llm::analyze(
             &agent.llm,
@@ -258,10 +266,6 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     };
     // บล็อกโปรเจกต์ — บอกโมเดลว่า "อยู่ที่ไหน" (ไม่งั้นมันจะบอกว่ามองไม่เห็นโปรเจกต์)
     let project_block = if opts.depth == 0 {
-        let root = opts
-            .root
-            .clone()
-            .unwrap_or_else(|| agent.config.read().data_dir.clone());
         let name = opts.ws_name.clone().unwrap_or_else(|| {
             root.file_name()
                 .map(|s| s.to_string_lossy().to_string())
@@ -336,6 +340,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         agent,
         &task_text,
         &opts,
+        &root,
         session_focus.as_deref(),
         project_block.as_deref(),
         tone_block.as_deref(),
@@ -645,6 +650,7 @@ fn build_system(
     agent: &Agent,
     user_task: &str,
     opts: &RunOptions,
+    root: &Path,
     session_focus: Option<&str>,
     project_block: Option<&str>,
     tone_block: Option<&str>,
@@ -654,15 +660,17 @@ fn build_system(
         return (prompt::SYSTEM_PROMPT.to_string(), Vec::new());
     }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    // ย้าย state แบบ global (เดิม) เข้า scope ของโปรเจคนี้ — ครั้งเดียวทั้งระบบ
+    agent.store.migrate_legacy_scope_state(root);
     let memory_keys: Vec<String> = agent
         .store
-        .load_memory()
+        .load_memory_for(root)
         .iter()
         .map(|m| m.key.clone())
         .collect();
-    let pb = playbook::load_playbook_for_task(&agent.store, user_task);
-    let ev = evals::load_evals_for_task(&agent.store, user_task);
-    let ag = agent.store.read_agents_rules();
+    let pb = playbook::load_playbook_for_task(&agent.store, root, user_task);
+    let ev = evals::load_evals_for_task(&agent.store, root, user_task);
+    let ag = agent.store.read_agents_rules_for(root);
 
     prompt::build_system_prompt(
         &opts.mode,
@@ -913,8 +921,13 @@ async fn finalize(
     agent.store.trim_events(playbook::EVENTS_CAP);
 
     // circuit 1: reflect (เฉพาะ run ที่มี error) — 1 LLM call
+    // ⚠️ กฎที่เรียนรู้ → scope ของโปรเจคที่กำลังรันเท่านั้น (รอบ #13)
+    let root = opts
+        .root
+        .clone()
+        .unwrap_or_else(|| agent.config.read().data_dir.clone());
     if !errors.is_empty() {
-        let reflect = reflect_on_run(agent, cfg, user_task, errors, opts).await;
+        let reflect = reflect_on_run(agent, cfg, user_task, errors, opts, &root).await;
         if let Some((bumped, rule)) = reflect {
             emit(AgentEvent::Log(format!(
                 "  📓 playbook {}: {}",
@@ -927,7 +940,7 @@ async fn finalize(
     // circuit 3: eval (เฉพาะงานสำเร็จ + ≥3 steps + ใช้ tool)
     if !crate::config::evals_off() && outcome == "ok" && steps >= 3 && !tools_used.is_empty() {
         if let Some((keywords, check)) = eval_on_run(agent, cfg, user_task, opts).await {
-            let (bumped, entry) = evals::add_eval(&agent.store, &keywords, &check);
+            let (bumped, entry) = evals::add_eval_for(&agent.store, &root, &keywords, &check);
             emit(AgentEvent::Log(format!(
                 "  🎯 eval {}: {}",
                 if bumped {
@@ -947,6 +960,7 @@ async fn reflect_on_run(
     user_task: &str,
     errors: &[String],
     opts: &RunOptions,
+    root: &Path,
 ) -> Option<(bool, crate::state::Rule)> {
     let errs = errors.join("; ");
     let body = json!({
@@ -975,7 +989,7 @@ async fn reflect_on_run(
     if rule.is_empty() {
         return None;
     }
-    playbook::add_rule(&agent.store, rule, &tag)
+    playbook::add_rule_for(&agent.store, root, rule, &tag)
 }
 
 async fn eval_on_run(

@@ -173,27 +173,42 @@ export async function pickDirectory(startingPath?: string): Promise<string | nul
 // ---------------------------------------------------------------------
 // circuit 1 / 2 / 3 + AGENTS.md + plan
 // ---------------------------------------------------------------------
-export function getPlaybook(): Promise<{ rules: Rule[]; events: RunEvent[] }> {
-  return invoke("get_playbook");
+export function getPlaybook(ws?: string | null): Promise<{ rules: Rule[]; events: RunEvent[] }> {
+  return invoke("get_playbook", { ws: ws ?? null });
 }
 
 export function getSkills(): Promise<{ tools: SkillEntry[] }> {
   return invoke<{ tools: SkillEntry[] }>("get_skills");
 }
 
-export function getEvals(): Promise<{
+export function getEvals(
+  ws?: string | null,
+): Promise<{
   evals: EvalEntry[];
   runs: { ok: number; avgTok: number };
 }> {
-  return invoke("get_evals");
+  return invoke("get_evals", { ws: ws ?? null });
 }
 
-export function getAgentsRules(): Promise<{ content: string }> {
-  return invoke<{ content: string }>("get_agents_rules");
+/** กฎของโปรเจค (AGENTS.md) — ต่อโปรเจคแยกกัน
+ *  - content = กฎที่บันทึกผ่านแอป (แก้ได้)
+ *  - project = กฎของโปรเจคจริง `<root>/AGENTS.md` (อ่านอย่างเดียว) */
+export function getAgentsRules(
+  ws?: string | null,
+): Promise<{ content: string; project: string }> {
+  return invoke<{ content: string; project: string }>("get_agents_rules", {
+    ws: ws ?? null,
+  });
 }
 
-export function setAgentsRules(content: string): Promise<{ content: string }> {
-  return invoke<{ content: string }>("set_agents_rules", { content });
+export function setAgentsRules(
+  content: string,
+  ws?: string | null,
+): Promise<{ content: string }> {
+  return invoke<{ content: string }>("set_agents_rules", {
+    content,
+    ws: ws ?? null,
+  });
 }
 
 export function getPlan(): Promise<PlanFile | null> {

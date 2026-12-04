@@ -14,6 +14,8 @@ const proj = path.join(tmp, "proj");
 fs.mkdirSync(proj, { recursive: true });
 process.env.AGENT_PROJECT_DIR = proj;
 process.env.AGENT_AGENTS_FILE = path.join(tmp, "AGENTS.md");
+// รอบ #13: state ต่อ scope → ชี้ไปที่ tmp (ไม่เขียนลง repo จริง)
+process.env.AGENT_SCOPE_DIR = path.join(tmp, "projects");
 process.env.AGENT_PLAN_FILE = path.join(tmp, "plan.json");
 process.env.AGENT_CHECKPOINT_DIR = path.join(tmp, "ckpts");
 process.env.AGENT_CHECKPOINT_FILE = path.join(tmp, "checkpoints.json");
@@ -71,13 +73,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   // ---- 1) AGENTS.md inject ----
-  fs.writeFileSync(AGENTS_FILE, "# à¸à¸Žà¸‚à¸­à¸‡à¹‚à¸›à¸£à¹€à¸ˆà¹‡à¸à¸•à¹Œ\n- à¸•à¸­à¸šà¸ à¸²à¸©à¸²à¹„à¸—à¸¢à¹€à¸ªà¸¡à¸­\n- à¸«à¹‰à¸²à¸¡à¸ªà¸¡à¸¡à¸¸à¸•à¸´à¸‚à¹‰à¸­à¸¡à¸¹à¸¥à¸—à¸µà¹ˆà¹„à¸¡à¹ˆà¸¡à¸µà¹à¸«à¸¥à¹ˆà¸‡à¸­à¹‰à¸²à¸‡à¸­à¸´à¸‡\n");
+  ra.writeAgentsRulesFor(proj, "# à¸à¸Žà¸‚à¸­à¸‡à¹‚à¸›à¸£à¹€à¸ˆà¹‡à¸à¸•à¹Œ\n- à¸•à¸­à¸šà¸ à¸²à¸©à¸²à¹„à¸—à¸¢à¹€à¸ªà¸¡à¸­\n- à¸«à¹‰à¸²à¸¡à¸ªà¸¡à¸¡à¸¸à¸•à¸´à¸‚à¹‰à¸­à¸¡à¸¹à¸¥à¸—à¸µà¹ˆà¹„à¸¡à¹ˆà¸¡à¸µà¹à¸«à¸¥à¹ˆà¸‡à¸­à¹‰à¸²à¸‡à¸­à¸´à¸‡\n");
   sysPush = true; mainSys.length = 0;
   await agentLoop("AGENTS RULES CHECK à¸‡à¸²à¸™à¸‡à¹ˆà¸²à¸¢", { depth: 0 });
   await sleep(200);
   check("1 AGENTS.md inject à¹€à¸‚à¹‰à¸² system", mainSys[0]?.includes("# Project rules") && mainSys[0]?.includes("à¸«à¹‰à¸²à¸¡à¸ªà¸¡à¸¡à¸¸à¸•à¸´à¸‚à¹‰à¸­à¸¡à¸¹à¸¥"),
     "len=" + (mainSys[0] || "").length);
-  check("1a ê·œà¸à¸Žà¹„à¸Ÿà¸¥à¹Œà¹€à¸à¸´à¸™ cap 8000 à¸•à¸±à¸”à¹€à¸­à¸‡", loadAgentsRules().length <= 8000);
+  check("1a ê·œà¸à¸Žà¹„à¸Ÿà¸¥à¹Œà¹€à¸à¸´à¸™ cap 30,000 à¸•à¸±à¸”à¹€à¸­à¸‡", loadAgentsRules(proj).length <= 30000);
 
   // ---- 2) plan mode ----
   sysPush = false; mainSys.length = 0; sysPush = true;

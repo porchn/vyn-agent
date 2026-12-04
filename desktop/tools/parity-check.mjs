@@ -1,4 +1,4 @@
-// ตรวจ parity ระหว่าง Rust ↔ JS (รอบ #12) — prompt/ข้อความต้องตรงทุกตัวอักษร
+// ตรวจ parity ระหว่าง Rust ↔ JS (รอบ #12 + #13) — prompt/ข้อความต้องตรงทุกตัวอักษร
 // ใช้: node tools/parity-check.mjs
 import { readFileSync } from "node:fs";
 
@@ -9,9 +9,13 @@ const rustAffectLlm = read("desktop\\src-tauri\\src\\agent\\affect_llm.rs");
 const rustAffect = read("desktop\\src-tauri\\src\\agent\\affect.rs");
 const rustPrompt = read("desktop\\src-tauri\\src\\agent\\prompt.rs");
 const rustExec = read("desktop\\src-tauri\\src\\agent\\exec.rs");
+const rustTools = read("desktop\\src-tauri\\src\\agent\\tools.rs");
+const rustState = read("desktop\\src-tauri\\src\\state.rs");
+const rustConfig = read("desktop\\src-tauri\\src\\config.rs");
 const jsAffectLlm = read("affect-llm.js");
 const jsAffect = read("affect.js");
 const jsAgent = read("research-agent.js");
+const jsServer = read("server.js");
 
 let bad = 0;
 const ok = (name) => console.log("OK   " + name);
@@ -86,13 +90,127 @@ const pairs = [
   ["file_read next offset", rustExec, jsAgent, "[next offset="],
   ["file_read eof", rustExec, jsAgent, "[end of file]"],
   ["file_read offset error", rustExec, jsAgent, "offset past end of file ("],
+  // ---- รอบ #13: system prompt แยก research / code ----
+  [
+    "code system prompt: verification gate",
+    rustPrompt,
+    jsAgent,
+    "VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command",
+  ],
+  [
+    "code system prompt: header",
+    rustPrompt,
+    jsAgent,
+    "You are a careful coding agent working inside the user's project.",
+  ],
+  [
+    "member code system prompt: admin-only",
+    rustPrompt,
+    jsAgent,
+    "Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only.",
+  ],
+  ["research system prompt: header", rustPrompt, jsAgent, "You are a careful web-research agent."],
+  // ---- รอบ #13: scope (state ต่อโปรเจค) ----
+  ["scope: scope file name", rustState, jsAgent, "agent_playbook.json"],
+  ["scope: eval file name", rustState, jsAgent, "agent_evals.json"],
+  ["scope: memory file name", rustState, jsAgent, ".agent_memory.json"],
 ];
+
+// ข้อความที่ฝั่ง Rust/JS เขียนคนละสไตล์ แต่ต้องแปลว่าเหมือนกัน (เช็คแยกทีละฝั่ง)
+const pairsSplit = [
+  ["scope: scope key hash 8 ตัว", rustState, "&digest[..8]", jsAgent, "digest.slice(0, 8)"],
+  ["scope: ป้ายกฎ project", rustState, "# {label} rules", jsAgent, "# project rules"],
+  ["scope: ป้ายกฎ app", rustState, "# {label} rules", jsAgent, "# app rules"],
+  ["scope: โฟลเดอร์ projects", rustState, "\"projects\"", jsAgent, "projects"],
+];
+
+for (const [name, r, rLit, j, jLit] of pairsSplit) {
+  const inR = r.includes(rLit);
+  const inJ = j.includes(jLit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
+}
 
 for (const [name, r, j, lit] of pairs) {
   const inR = r.includes(lit);
   const inJ = j.includes(lit);
   if (inR && inJ) ok(name);
   else fail(name, "rust=" + inR + " js=" + inJ);
+}
+
+// ---------------------------------------------------------------- tool descriptions ตรงกันทุกตัว
+function rustToolDescs(src) {
+  const map = new Map();
+  const re = /spec\(\s*"([a-z_]+)",\s*"((?:[^"\\]|\\.)*)"/g;
+  let m;
+  while ((m = re.exec(src))) map.set(m[1], m[2].replace(/\\"/g, '"'));
+  return map;
+}
+function jsToolDescs(src) {
+  const map = new Map();
+  const re = /name:\s*"([a-z_]+)",\s*\n?\s*description:\s*"((?:[^"\\]|\\.)*)"/g;
+  let m;
+  while ((m = re.exec(src))) map.set(m[1], m[2].replace(/\\"/g, '"'));
+  return map;
+}
+const rTools = rustToolDescs(rustTools);
+const jTools = jsToolDescs(jsAgent);
+const allNames = [...new Set([...rTools.keys(), ...jTools.keys()])].sort();
+if (!allNames.length) {
+  fail("tool descriptions: อ่านไม่ได้เลย");
+} else {
+  let toolDiff = 0;
+  for (const n of allNames) {
+    const a = rTools.get(n);
+    const b = jTools.get(n);
+    if (a === undefined) {
+      fail("tool desc (rust ขาด): " + n);
+      toolDiff++;
+    } else if (b === undefined) {
+      fail("tool desc (js ขาด): " + n);
+      toolDiff++;
+    } else if (a !== b) {
+      fail("tool desc: " + n);
+      console.log("  rust: " + JSON.stringify(a));
+      console.log("  js  : " + JSON.stringify(b));
+      toolDiff++;
+    }
+  }
+  if (!toolDiff) ok("tool descriptions ตรงทุกตัว (" + allNames.length + " tools)");
+}
+
+// ---------------------------------------------------------------- ค่าคงที่ (รอบ #13)
+function num(re, src) {
+  const m = src.match(re);
+  return m ? m[1] : null;
+}
+const consts = [
+  ["FILE_READ_CHARS", num(/pub const FILE_READ_CHARS: usize = ([\d_]+);/, rustExec), num(/const FILE_READ_CHARS = (\d+);/, jsAgent)],
+  ["FILE_READ_CHARS_MAX", num(/pub const FILE_READ_CHARS_MAX: usize = ([\d_]+);/, rustExec), num(/const FILE_READ_CHARS_MAX = (\d+);/, jsAgent)],
+  ["list_root_entries MAX", num(/const MAX: usize = (\d+);/, rustExec), num(/function listRootEntries\(root\) \{\s*const MAX = (\d+);/, jsAgent)],
+  ["trim_old_tool_chars", num(/trim_old_tool_chars: (\d+),/, rustConfig), num(/trimOldToolChars: (\d+),/, jsAgent)],
+  ["CTX_TAIL_MSGS", num(/pub const CTX_TAIL_MSGS: usize = (\d+);/, rustAffectLlm), num(/const CTX_TAIL_MSGS = (\d+);/, jsAffectLlm)],
+  ["CTX_TOTAL_CHARS", num(/pub const CTX_TOTAL_CHARS: usize = ([\d_]+);/, rustAffectLlm), num(/const CTX_TOTAL_CHARS = (\d+);/, jsAffectLlm)],
+  ["CTX_HEAD_MSGS", num(/pub const CTX_HEAD_MSGS: usize = (\d+);/, rustAffectLlm), num(/const CTX_HEAD_MSGS = (\d+);/, jsAffectLlm)],
+  ["RECENT_CTX_CHARS", num(/pub const RECENT_CTX_CHARS: usize = (\d+);/, rustAffectLlm), num(/const RECENT_CTX_CHARS = (\d+);/, jsAffectLlm)],
+];
+for (const [name, a, b] of consts) {
+  const na = a === null ? null : String(a).replace(/_/g, "");
+  const nb = b === null ? null : String(b).replace(/_/g, "");
+  if (na === null || nb === null) fail("const: " + name, "rust=" + a + " js=" + b);
+  else if (na !== nb) fail("const: " + name, "rust=" + a + " js=" + b);
+  else ok("const: " + name + " = " + na);
+}
+
+// ---------------------------------------------------------------- route ฝั่ง server (scope)
+for (const [name, lit] of [
+  ["server: playbook route scope", "/api/playbook"],
+  ["server: evals route scope", "/api/evals"],
+  ["server: agents route scope", "/api/agents"],
+  ["server: ws query param", "?ws="],
+]) {
+  if (jsServer.includes(lit)) ok(name);
+  else fail(name, "ไม่พบใน server.js");
 }
 
 console.log(bad ? "\nFAIL " + bad : "\nPASS — parity ตรงทุกจุด");
