@@ -141,8 +141,6 @@ pub async fn ask(
     state: State<'_, AppState>,
     task: String,
     model: Option<String>,
-    // โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
-    affect_model: Option<String>,
     temp: Option<f64>,
     max_steps: Option<usize>,
     history: Option<Vec<ChatMsgIn>>,
@@ -206,15 +204,6 @@ pub async fn ask(
     let use_steps = max_steps
         .map(|s| s.clamp(4, 24))
         .unwrap_or(if mode_n == "code" { 24 } else { 12 });
-
-    // ---- โมเดล "อ่านอารมณ์" (รอบ #11) — ว่าง = ใช้โมเดลหลัก ----
-    // sanitize เท่านั้น (ไม่ต้องยืนยันกับรายชื่อโมเดล — ถ้าไม่มีจริง LLM จะล้มเหลว
-    // → fallback เป็น regex เงียบๆ ไม่ทำให้แอปพัง)
-    let affect_model: Option<String> = affect_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(120).collect::<String>());
 
     // ---- ประวัติแชท: ส่งข้อความ "ดิบ" ให้ agent::affect จัดการเอง ----
     // ⚠️ เดิมตัด `.rev().take(8)` ที่นี่ → ทิ้ง anchor (เป้าหมายเดิมของแชท) ก่อน
@@ -302,7 +291,6 @@ pub async fn ask(
         run_id: run_id.clone(),
         task: task.clone(),
         model: Some(use_model.clone()),
-        affect_model: affect_model.clone(),
         temp: use_temp.map(|t| t as f64),
         max_steps: Some(use_steps),
         history: clean_history,
@@ -495,7 +483,6 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         // model + key ของ run นี้ (รายแชท) — ไม่เขียนทับ config กลาง
         // เดิมเขียนทับ → ตอนรัน 2 แชทพร้อมกัน แชทหนึ่งไปแย่ง model/key ของอีกแชท
         model: run.model.clone(),
-        affect_model: run.affect_model.clone(),
         api_key: use_key.clone(),
         emit: emit.clone(),
         on_run: Some(Arc::new(move |r| {
@@ -1549,7 +1536,6 @@ mod tests {
             run_id: format!("run-{chat}"),
             task: "งานทดสอบ".into(),
             model: None,
-            affect_model: None,
             temp: None,
             max_steps: None,
             history: Vec::new(),

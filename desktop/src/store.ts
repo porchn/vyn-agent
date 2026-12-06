@@ -254,7 +254,10 @@ class Store {
       const raw = localStorage.getItem(LS_SETTINGS);
       if (raw) {
         const s = JSON.parse(raw);
-        this.state.settings = { ...DEFAULT_SETTINGS, ...s };
+        const merged = { ...DEFAULT_SETTINGS, ...s };
+        // รอบ 14 — ตัด "โมเดลอ่านอารมณ์" (AFFECT ใช้โมเดลหลักเสมอ) → ล้างค่าเก่าที่ค้างใน localStorage
+        delete (merged as Record<string, unknown>).affectModel;
+        this.state.settings = merged;
       }
       const sraw = localStorage.getItem(LS_SESSIONS);
       if (sraw) {
@@ -1132,7 +1135,6 @@ class Store {
         mode: this.state.settings.mode,
         planMode: this.state.settings.planMode,
         specMode: this.state.settings.specMode,
-        affectModel: this.state.settings.affectModel || undefined,
         ws: this.sessionWorkspaceId(sessionId),
         sid: this.state.sid,
         chat: sessionId,

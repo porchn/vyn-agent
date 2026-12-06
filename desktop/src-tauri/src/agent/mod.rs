@@ -80,9 +80,6 @@ pub struct RunOptions {
     pub model: Option<String>,
     /// API key ของ run นี้ (key ของผู้ใช้ → key ของเครื่อง)
     pub api_key: Option<String>,
-    /// โมเดลที่ใช้ "อ่านอารมณ์" แยกจากโมเดลหลัก (รอบ #11)
-    /// — ว่าง = ใช้โมเดลหลัก (ช้ากว่า แต่ไม่ต้องตั้งค่าเพิ่ม)
-    pub affect_model: Option<String>,
     pub emit: EventSink,
     /// ส่งผล run_command เข้าแผง run ของ UI
     pub on_run: Option<exec::RunSink>,
@@ -109,7 +106,6 @@ impl Default for RunOptions {
             signal: Arc::new(AtomicBool::new(false)),
             model: None,
             api_key: None,
-            affect_model: None,
             emit: Arc::new(|_| {}),
             on_run: None,
             on_plan: None,
@@ -199,21 +195,10 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     // ---- AFFECT ชั้น LLM (รอบ #11): ให้โมเดลตัดสินใจเรื่องอารมณ์ + มีคำขอจริงไหม ----
     // regex ยัง sanitize คำหยาบเสมอ · ถ้า LLM พัง/ช้า/ตอบผิดรูป → ใช้ผลแบบ regex (ไม่ล้มแอป)
     if opts.depth == 0 {
-        let affect_model = opts
-            .affect_model
-            .as_ref()
-            .filter(|m| !m.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| cfg.model.clone());
-        if opts
-            .affect_model
-            .as_ref()
-            .map(|m| m.trim().is_empty())
-            .unwrap_or(true)
-            && affect_llm::warn_main_model_once()
-        {
-            log("💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง \"โมเดลตัดอารมณ์\" แยกเพื่อความเร็ว".to_string());
-        }
+        // AFFECT ใช้โมเดลหลักเสมอ (รอบ 14 — ตัดตัวเลือก "โมเดลอ่านอารมณ์" ออกจาก UI)
+        // งานยังแยกกันเหมือนเดิม: วิเคราะห์อารมณ์ = 1 call แยก ก่อนเข้า loop หลัก
+        // (cfg.model ถูกทับด้วยโมเดลของ run นี้ไว้แล้ว → เป็นโมเดลเดียวกับที่วิ่งจริง)
+        let affect_model = cfg.model.clone();
         // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 8) ทำใน build_user_content
         let recent: Vec<(String, String)> = prepared_history.clone();
         match affect_llm::analyze(
@@ -239,8 +224,9 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             }
         }
         // ถ้า LLM ไม่ได้ให้เป้าหมาย → หา anchor ที่ actionable จากประวัติแชท (fallback)
+        // (ข้อความที่เพิ่งส่ง = เป้าหมายของแชทใหม่ — แชทใหม่ยังไม่มีประวัติให้หา anchor)
         if user_state.goal.trim().is_empty() {
-            user_state.goal = affect::fallback_goal(&prepared_history);
+            user_state.goal = affect::fallback_goal(&prepared_history, user_task);
             if !user_state.goal.trim().is_empty() && user_state.pending.is_empty() {
                 user_state.pending = vec![user_state.goal.clone()];
             }

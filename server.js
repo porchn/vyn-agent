@@ -344,9 +344,7 @@ async function runTask(parsed, res) {
       useModel = model;
     }
     CONFIG.model = useModel;
-    // โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
-    // (sanitize เท่านั้น — ถ้าไม่มีจริง LLM จะล้มเหลว → fallback เป็น regex เงียบๆ)
-    const affectModel = typeof parsed.affectModel === "string" ? parsed.affectModel.trim().slice(0, 120) : "";
+    // AFFECT ใช้โมเดลหลักเสมอ (รอบ 14 — ตัดตัวเลือก "โมเดลอ่านอารมณ์" ออกจาก UI)
     // settings จาก UI — validate ทุกค่า ไม่เอาหม้อแห้งจาก client
     const useTemp = typeof temp === "number" && temp >= 0 && temp <= 2 ? temp : null;
     const useSteps = Number.isInteger(maxSteps) ? Math.min(Math.max(maxSteps, 4), 24) : undefined;
@@ -363,7 +361,6 @@ async function runTask(parsed, res) {
       signal: controller.signal,
       planMode: planTL,
       specMode: specTL,
-      affectModel: affectModel || null,
       approvedPlan,
       // v16 workspace: run นี้ทำงานกับพื้นที่ทำงานที่เลือก (tools ไฟล์/run_command หมายถึงโฟลเดอร์นั้น)
       root: findWs(parsed.ws)?.dir || __dirname,

@@ -48,7 +48,11 @@ $include = @(
   "test-tier1.js",
   "test-codemode.js",
   "docs\superpowers\specs\2026-11-29-project-isolation-and-token-diet.md",
-  "docs\superpowers\plans\2026-11-29-project-isolation-and-token-diet.md"
+  "docs\superpowers\plans\2026-11-29-project-isolation-and-token-diet.md",
+  # round 14 - single model (AFFECT uses the main model)
+  "test-affect.js",
+  "docs\superpowers\specs\2026-12-06-single-model-affect-design.md",
+  "docs\superpowers\plans\2026-12-06-single-model-affect.md"
 )
 
 $stage = Join-Path $env:TEMP "ta-zip-stage"

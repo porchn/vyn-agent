@@ -460,9 +460,13 @@ function goalBlock(goal, pending, done, lastUser) {
 // fallback เมื่อ LLM พัง/ไม่มีเป้าหมาย — หา anchor ที่เป็น "งานจริง"
 // (ข้อความผู้ใช้แรกที่ actionable) · ถ้าไม่มีเลย = ว่าง (ปลอดภัย — ไม่เดา)
 // ⚠️ parity: คู่กับ fallback_goal ใน Rust
-function fallbackGoal(prepared) {
+// current = ข้อความที่ผู้ใช้เพิ่งส่ง → ใช้ตอนแชทใหม่ (ยังไม่มีประวัติให้หา anchor)
+function fallbackGoal(prepared, current) {
   const hit = prepared.find((m) => m.role === "user" && analyze(m.content).actionable);
-  return hit ? String(hit.content ?? "") : "";
+  if (hit) return String(hit.content ?? "");
+  const cur = String(current ?? "").trim();
+  if (cur && analyze(cur).actionable) return cur;
+  return "";
 }
 
 // ---------------------------------------------------------------------

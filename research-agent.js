@@ -21,8 +21,6 @@ const path = require("node:path");
 const { safePathInRoot, fetchWithPublicRedirects } = require("./security-guards.js");
 const affect = require("./affect.js");
 const affectLlm = require("./affect-llm.js");
-// เตือนครั้งเดียวต่อโปรเซสว่า affect ใช้โมเดลหลัก (ช้า) — ให้ตั้ง affectModel แยก
-let AFFECT_MAIN_MODEL_WARNED = false;
 const os = require("node:os");
 const crypto = require("node:crypto");
 const readline = require("node:readline");
@@ -1950,7 +1948,7 @@ async function agentLoopCore(userTask, {
   noBanner = false, temp = null, history = [], onDelta = null,
   onLog = null, signal = null, mode = "research",
   planMode = false, specMode = false, approvedPlan = null, onPlan = null,
-  root = null, onRun = null, trusted = true, affectModel = null,
+  root = null, onRun = null, trusted = true,
   wsName = null,
 } = {}) {
   // ---- AFFECT: แยกอารมณ์ผู้ใช้ออกจากเนื้อหางาน + เตรียมบริบทแชท ----
@@ -1963,19 +1961,14 @@ async function agentLoopCore(userTask, {
   // regex ยัง sanitize คำหยาบเสมอ · ถ้า LLM พัง/ช้า/ตอบผิดรูป → ใช้ผลแบบ regex (ไม่ล้มแอป)
   const logLine = (line) => { if (typeof onLog === "function") { try { onLog(line); } catch { /* log พังไม่ทำให้ run พัง */ } } };
   if (depth === 0 && userState) {
-    const useAffectModel = (affectModel && String(affectModel).trim()) || CONFIG.model;
-    if (!affectModel || !String(affectModel).trim()) {
-      if (AFFECT_MAIN_MODEL_WARNED === false) {
-        AFFECT_MAIN_MODEL_WARNED = true;
-        logLine('💡 affect ใช้โมเดลหลัก (ช้า) — ตั้ง "โมเดลตัดอารมณ์" แยกเพื่อความเร็ว');
-      }
-    }
+    // AFFECT ใช้โมเดลหลักเสมอ (รอบ 14 — ตัดตัวเลือก "โมเดลอ่านอารมณ์" ออกจาก UI)
+    // งานยังแยกกันเหมือนเดิม: การวิเคราะห์อารมณ์เป็น 1 call แยก ก่อนเข้า loop หลัก
     // ส่งประวัติทั้งก้อนให้ affect LLM — การเลือกหน้าต่าง (หัว 3 + ท้าย 8) ทำใน buildUserContent
     const history = sessionHistory.map((m) => [m.role, m.content]);
     const r = await affectLlm.analyze({
       userText: userTask,
       history,
-      model: useAffectModel,
+      model: CONFIG.model,
       baseUrl: CONFIG.baseUrl,
       apiKey: CONFIG.apiKey,
       signal,
@@ -1988,7 +1981,7 @@ async function agentLoopCore(userTask, {
     }
     // ถ้า LLM ไม่ได้ให้เป้าหมาย → หา anchor ที่ actionable จากประวัติแชท (fallback)
     if (!String(userState.goal || "").trim()) {
-      userState.goal = fallbackGoal(sessionHistory);
+      userState.goal = fallbackGoal(sessionHistory, userTask);
       if (String(userState.goal || "").trim() && !(userState.pending || []).length) {
         userState.pending = [userState.goal];
       }

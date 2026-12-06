@@ -32,8 +32,6 @@ pub struct QueuedRun {
     pub run_id: String,
     pub task: String,
     pub model: Option<String>,
-    /// โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
-    pub affect_model: Option<String>,
     pub temp: Option<f64>,
     pub max_steps: Option<usize>,
     pub history: Vec<agent::ChatMsg>,

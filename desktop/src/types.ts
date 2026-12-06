@@ -181,8 +181,6 @@ export interface Settings {
   planMode: boolean;
   /** โหมดสเปก (Kiro) — requirements → design → tasks ก่อนลงมือ (งานใหญ่) */
   specMode: boolean;
-  /** โมเดลที่ใช้ "อ่านอารมณ์" แยกจากโมเดลหลัก (รอบ #11) — ว่าง = ใช้โมเดลหลัก */
-  affectModel: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -193,7 +191,6 @@ export const DEFAULT_SETTINGS: Settings = {
   workspaceId: null,
   planMode: false,
   specMode: false,
-  affectModel: "",
 };
 
 /**

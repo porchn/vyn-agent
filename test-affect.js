@@ -220,14 +220,42 @@ check("fallback goal ข้ามคำบ่น ไปหางานจริ�
     1200,
     8000
   );
-  const g = fallbackGoal(p);
+  const g = fallbackGoal(p, "ทำต่อ");
   assert.ok(g.includes("แก้บั๊ก"), "ต้องเลือกข้อความที่ actionable: " + g);
   assert.ok(!g.includes("ฮ่วย"), "ต้องไม่ใช้คำบ่น: " + g);
 });
 
 check("ไม่มีข้อความ actionable → fallback = ว่าง", () => {
   const p = prepareSessionHistory([{ role: "assistant", content: "สวัสดี" }], 8, 1200, 8000);
-  assert.strictEqual(fallbackGoal(p), "");
+  assert.strictEqual(fallbackGoal(p, "สวัสดี"), "");
+});
+
+check("ข้อความที่ไม่มีคำขอเลย → goal ยังว่าง (ปลอดภัย ไม่เดา)", () => {
+  // "แล้ว" อยู่ในลิสต์คำขอ → "มันพังอีกแล้ว" ถือเป็นงาน (ผู้ใช้บ่น = สั่งให้แก้)
+  const p = prepareSessionHistory([], 8, 1200, 8000);
+  assert.ok(fallbackGoal(p, "มันพังอีกแล้ว").includes("พัง"), "ข้อความที่บ่นแต่มีคำขอต้องเป็น goal");
+  assert.strictEqual(fallbackGoal(p, "หวัดดี"), "");
+});
+
+check("แชทใหม่ (ไม่มีประวัติ) → goal = ข้อความปัจจุบัน", () => {
+  const p = prepareSessionHistory([], 8, 1200, 8000);
+  const g = fallbackGoal(p, "ช่วยแก้บั๊กในเกมให้ฉันด้วย");
+  assert.ok(g.includes("แก้บั๊ก"), "แชทใหม่ต้องได้ goal: " + g);
+});
+
+check("มีประวัติ → ใช้เป้าหมายเดิม ไม่ใช่ข้อความล่าสุด", () => {
+  const p = prepareSessionHistory(
+    [
+      { role: "user", content: "ช่วยแก้บั๊กในเกมให้ฉันด้วย" },
+      { role: "assistant", content: "แก้แล้วครับ" },
+      { role: "user", content: "ทำต่อ" },
+    ],
+    8,
+    1200,
+    8000
+  );
+  const g = fallbackGoal(p, "ทำต่อ");
+  assert.ok(g.includes("แก้บั๊ก"), "ต้องยึดเป้าหมายเดิม: " + g);
 });
 
 console.log("== AFFECT: เตรียมประวัติแชท (prepareSessionHistory) ==");

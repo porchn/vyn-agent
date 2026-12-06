@@ -213,5 +213,48 @@ for (const [name, lit] of [
   else fail(name, "ไม่พบใน server.js");
 }
 
+// ---------------------------------------------------------------- รอบ #14: โมเดลเดียว (ตัด "โมเดลอ่านอารมณ์")
+// AFFECT ยังทำงานแยกกันเหมือนเดิม แต่ใช้โมเดลหลักเสมอ → ผู้ใช้ไม่ต้องเลือกโมเดลที่ 2
+const rustMod = read("desktop\\src-tauri\\src\\agent\\mod.rs");
+const rustLib = read("desktop\\src-tauri\\src\\lib.rs");
+const rustCommands = read("desktop\\src-tauri\\src\\commands.rs");
+const uiTypes = read("desktop\\src\\types.ts");
+const uiApi = read("desktop\\src\\api.ts");
+const uiModelPicker = read("desktop\\src\\components\\ModelPicker.tsx");
+const uiInputBar = read("desktop\\src\\components\\InputBar.tsx");
+const uiHtml = read("ui.html");
+
+// (ก) ต้องไม่มีตัวเลือกโมเดลที่ 2 ที่ไหนเลย
+for (const [name, src, lit] of [
+  ["ui: ไม่มี dropdown โมเดลอ่านอารมณ์ (types)", uiTypes, "affectModel: string"],
+  ["ui: ไม่มี affectModel ใน API", uiApi, "affectModel?:"],
+  ["ui: ไม่มี AffectModelPicker", uiModelPicker, "AffectModelPicker"],
+  ["ui: ไม่เรียก AffectModelPicker", uiInputBar, "AffectModelPicker"],
+  ["ui.html: ไม่มี select affectModel", uiHtml, 'id="affectModel"'],
+  ["ui.html: ไม่ส่ง affectModel", uiHtml, "affectModel:"],
+  ["server: ไม่ parse affectModel", jsServer, "parsed.affectModel"],
+  ["js: ไม่มี option affectModel", jsAgent, "affectModel"],
+  ["rust: ไม่มี affect_model ใน config", rustConfig, "affect_model"],
+  ["rust: ไม่มี affect_model ใน QueuedRun", rustLib, "affect_model"],
+  ["rust: ไม่มี affect_model ในคำสั่ง ask", rustCommands, "affect_model"],
+]) {
+  if (src.includes(lit)) fail(name, "ยังมี '" + lit + "'");
+  else ok(name);
+}
+
+// (ข) AFFECT ใช้โมเดลหลักเสมอ (2 ฝั่ง)
+if (rustMod.includes("let affect_model = cfg.model.clone();")) ok("rust: AFFECT ใช้โมเดลของ run");
+else fail("rust: AFFECT ใช้โมเดลของ run", "ไม่พบ let affect_model = cfg.model.clone();");
+if (jsAgent.includes("model: CONFIG.model,")) ok("js: AFFECT ใช้โมเดลหลัก");
+else fail("js: AFFECT ใช้โมเดลหลัก", "ไม่พบ model: CONFIG.model,");
+
+// (ค) fallback goal ต้องรับข้อความปัจจุบัน (แชทใหม่ไม่มีประวัติ)
+if (rustAffect.includes("pub fn fallback_goal(prepared: &[Msg], current: &str) -> String"))
+  ok("rust: fallback_goal รับข้อความปัจจุบัน");
+else fail("rust: fallback_goal รับข้อความปัจจุบัน");
+if (jsAffect.includes("function fallbackGoal(prepared, current)"))
+  ok("js: fallbackGoal รับข้อความปัจจุบัน");
+else fail("js: fallbackGoal รับข้อความปัจจุบัน");
+
 console.log(bad ? "\nFAIL " + bad : "\nPASS — parity ตรงทุกจุด");
 process.exit(bad ? 1 : 0);

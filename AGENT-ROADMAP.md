@@ -138,6 +138,17 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 
 **เหลือใน idea bank:** benchmark 20 งานจริง · SQLite hybrid DB · multi-user auth เต็มรูปแบบ · CI + code signing · ติดตั้ง Docker sandbox ให้ `run_command` ใช้ได้จริง
 
+## 12. 🔗 โมเดลเดียว — AFFECT ใช้โมเดลหลักเสมอ (รอบ 14) — ✅ (2026-12-06)
+- [x] ❌ ตัด dropdown "โมเดลอ่านอารมณ์" ออกจาก UI ทั้งแอปเดสก์ท็อป + `ui.html` — ผู้ใช้ไม่ต้องเลือกโมเดลที่สอง (ตรรกะเดิม: งาน AFFECT ยังแยกเป็น 1 call แยก เหมือนเดิม)
+- [x] 🔗 AFFECT ใช้โมเดลของ run นั้นเสมอ (Rust `cfg.model` / JS `CONFIG.model`) · ตัด `Config.affect_model` · `QueuedRun.affect_model` · พารามิเตอร์ `ask(affect_model)` · `warn_main_model_once`
+- [x] 🧠 goal ไม่หายแล้ว: `fallback_goal(prepared, current)` ดู **ข้อความล่าสุด** ด้วย (แชทใหม่ไม่มีประวัติ → เดิม goal ว่าง → ไม่มี `SESSION FOCUS`) · ประวัติที่มี anchor เก่ายังชนะข้อความล่าสุด
+- [x] 📊 วัดจริง (`desktop/tools/measure-affect-main-model.mjs`): โมเดล reasoning `nemotron` ตอบ JSON ครบทั้ง 3 เคส ใช้เวลา **7.3–13.4 วิ/ข้อความ** → รวมโมเดลได้จริง
+- [x] 🧪 เทส: cargo **162** · JS 13 ชุด · `tsc --noEmit` exit 0 · parity-check +20 จุด (ไม่มี `affectModel` ที่ไหนเลย · โมเดลเดียวทั้ง 2 ฝั่ง) · verify-round14 บนแอปจริง
+
+**ทางเลือกที่ยังไม่ทำ (รออนุมัติ):** ข้ามการยิง AFFECT เมื่อ regex มั่นใจว่าเป็นคำขอชัดเจน → เร็วขึ้นอีก (แต่เปลี่ยน "วิธีทำงาน" ที่ผู้ใช้เลือกไว้)
+
+**เหลือใน idea bank:** benchmark 20 งานจริง · SQLite hybrid DB · multi-user auth เต็มรูปแบบ · CI + code signing · ติดตั้ง Docker sandbox ให้ `run_command` ใช้ได้จริง
+
 ---
 **ลำดับทำที่แนะนำ:** ~~วงจร 1 MVP → เทส mock → ให้ user ทดสอบจริง → วงจร 2 → Code Mode → วงจร 3~~ **ครบทั้ง 3 วงจรแล้ว (v14)** — วงจรต่อไป:
 **กติกากลาง:** ทุก feature ใหม่ต้องตอบได้ว่า "ช่วยโมเดลธรรมดาเก่งขึ้นได้อย่างไร และกิน token เพิ่มเท่าไหร่"

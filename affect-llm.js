@@ -27,9 +27,8 @@ const AFFECT_PROMPT_VERSION = "v2";
 
 /**
  * จำกัดเวลารอ LLM (มิลลิวินาที) — เกินนี้ = fallback เป็น regex ทันที
- * ⚠️ ค่าเริ่มต้น 30 วิ เพราะโมเดล reasoning (เช่น nemotron) ใช้เวลานาน + กิน token
- *    (วัดจริงแล้ว: 2–24 วิ) — ถ้าตั้ง affectModel เป็นโมเดลเร็ว ตั้งค่านี้ต่ำลงได้
- *    ผ่าน env `AGENT_AFFECT_TIMEOUT_MS`
+ * ⚠️ ค่าเริ่มต้น 30 วิ เพราะ AFFECT ใช้โมเดลหลัก (รอบ 14) ซึ่งเป็นโมเดล reasoning
+ *    (วัดจริงแล้ว: 7–13 วิ) — ผ่าน env `AGENT_AFFECT_TIMEOUT_MS` ปรับลงได้
  */
 const AFFECT_TIMEOUT_MS = 30_000;
 

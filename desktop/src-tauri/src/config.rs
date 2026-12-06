@@ -7,10 +7,6 @@ use std::path::PathBuf;
 pub struct Config {
     pub base_url: String,
     pub model: String,
-    /// โมเดลที่ใช้ "อ่านอารมณ์" แยกจากโมเดลหลัก (รอบ #11)
-    /// — None/ว่าง = ใช้ `model` หลัก (ช้ากว่า แต่ไม่ต้องตั้งค่าเพิ่ม)
-    #[serde(default)]
-    pub affect_model: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
     pub max_steps: usize,
@@ -35,7 +31,6 @@ impl Default for Config {
             base_url: env_str("OPENROUTER_BASE_URL")
                 .unwrap_or_else(|| "https://openrouter.ai/api/v1".to_string()),
             model: env_str("OPENROUTER_MODEL").unwrap_or_else(|| DEFAULT_MODEL.to_string()),
-            affect_model: env_str("OPENROUTER_AFFECT_MODEL"),
             api_key: None,
             max_steps: 12,
             fetch_timeout_ms: 20_000,

@@ -1411,6 +1411,47 @@ scope_key(root) = sanitize(basename(root)) + "-" + md5(normalized_path)[0..8]
 > หมายเหตุ: โปรเจค B ในการทดสอบเป็น **โฟลเดอร์จำลองใน `%TEMP%`** ที่ลงทะเบียนผ่าน store → UI รู้จัก workspace ทันที
 > (ถ้าเรียกคำสั่ง `add_workspace` ตรง ๆ แต่ไม่ผ่าน store รายการ workspace ใน UI จะไม่รีเฟรช → `sessionWorkspaceId()` ตกไปใช้ `ws-default` → agent รันผิดโฟลเดอร์)
 
+### 9.20 🔗 โมเดลเดียว — AFFECT ใช้โมเดลหลักเสมอ (รอบ 14)
+
+คำขอผู้ใช้: *"ทำไมเราต้องมี 2 ai model … ใช้โมเดลตัวเดียวทำทั้ง 2 อย่างได้ไหม โดยไม่ต้องให้เลือก"*
+→ ตัด dropdown "โมเดลอ่านอารมณ์" ออก · **งานยังแยกกันเหมือนเดิม** (AFFECT = 1 LLM call แยกก่อนเข้า loop) แต่ใช้โมเดลหลักเสมอ
+
+#### หลักฐาน (วัดจริงก่อนตัดสินใจ — `desktop/tools/measure-affect-main-model.mjs`)
+
+| ข้อความ | ผล | เวลา |
+|---|---|---|
+| "อ่านไฟล์ big.txt ให้หน่อย…" | ✅ JSON ถูกรูป · goal ถูกต้อง | 7.3 วิ |
+| "ทำต่อ" + ประวัติแชท | ✅ goal = งานเดิมจากประวัติ (regex ทำไม่ได้) | 9.0 วิ |
+| "มันพังอีกแล้ววะ กูบอกแล้วให้แก้…" | ✅ tone=angry · hasRequest=false | 13.4 วิ |
+
+→ โมเดล reasoning ตอบ JSON ได้ครบ (thinking ไม่กิน `max_tokens` หมด) · ต้นทุน **~7–13 วิ/ข้อความ**
+
+#### แก้ 2 เรื่อง (parity Rust ↔ JS ทุกจุด)
+
+**1) ตัดโมเดลที่สอง — AFFECT ใช้โมเดลของ run นั้นเสมอ**
+
+| ไฟล์ | Rust | JS |
+|---|---|---|
+| เลือกโมเดลใน loop | `agent/mod.rs` → `let affect_model = cfg.model.clone();` (cfg.model ถูกทับด้วยโมเดลของ run แล้ว) | `research-agent.js` → `model: CONFIG.model` |
+| คำสั่ง/ค่าที่ตัด | `commands.rs` (พารามิเตอร์ `ask(affect_model)`) · `lib.rs` (`QueuedRun.affect_model`) · `config.rs` (`Config.affect_model` + env `OPENROUTER_AFFECT_MODEL`) · `affect_llm.rs` (`warn_main_model_once`) | `server.js` (ไม่ parse `parsed.affectModel`) · `research-agent.js` (option `affectModel` + log เตือน) |
+| UI | `ModelPicker.tsx` (ลบ `AffectModelPicker`) · `InputBar.tsx` · `types.ts` · `api.ts` · `store.ts` (ล้างค่าเก่าใน localStorage) | `ui.html` (ลบ `<select id="affectModel">` + payload) |
+
+**2) goal ไม่หายแล้ว — `fallback_goal(prepared, current)`**
+
+ปัญหาที่เจอรอบ 13: AFFECT ตอบว่าง → fallback regex → `fallback_goal()` ดูแค่ประวัติ → **แชทใหม่ไม่มีประวัติ → goal ว่าง → ไม่มีบล็อก `SESSION FOCUS`** → agent ไม่รู้เป้าหมายแชท
+
+กติกาใหม่ (Rust ↔ JS ตรงกัน): ประวัติที่มี anchor เก่า → ใช้ของเก่า · ไม่มี → ใช้ข้อความที่ผู้ใช้เพิ่งส่ง (ถ้า actionable) · ไม่มีทั้งคู่ → ว่าง (ปลอดภัย ไม่เดา)
+
+#### เทสต์
+
+| ไฟล์ | อะไร |
+|---|---|
+| `desktop/src-tauri/src/agent/affect.rs` (tests) | `fallback_goal` 4 เคส (ข้ามคำบ่น · แชทใหม่ใช้ข้อความปัจจุบัน · ประวัติชนะข้อความล่าสุด · ไม่มีคำขอ → ว่าง) |
+| `test-affect.js` | คู่กัน 38 ข้อ |
+| `desktop/tools/parity-check.mjs` | +20 check — ไม่มี `affectModel` ที่ไหนเลย · โมเดลเดียวทั้ง 2 ฝั่ง · `fallback_goal` รับข้อความปัจจุบันทั้ง 2 ฝั่ง |
+| `desktop/tools/measure-affect-main-model.mjs` | วัด: โมเดลไหนทำ AFFECT ได้ + ใช้เวลาเท่าไหร่ |
+| `desktop/tools/verify-round14.mjs` | CDP บนแอปจริง — ไม่มีปุ่มโมเดลที่ 2 · AFFECT สำเร็จด้วยโมเดลหลัก · ยังมี SESSION FOCUS |
+
 ## 10. คำสั่งที่ใช้ตรวจงาน (copy-ready)
 
 ```powershell

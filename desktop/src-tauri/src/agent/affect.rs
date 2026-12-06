@@ -585,12 +585,20 @@ pub fn goal_block(goal: &str, pending: &[String], done: bool, last_user: &str) -
 
 /// fallback เมื่อ LLM พัง/ไม่มีเป้าหมาย — หา anchor ที่เป็น "งานจริง"
 /// (ข้อความผู้ใช้แรกที่ actionable) · ถ้าไม่มีเลย = ว่าง (ปลอดภัย — ไม่เดา)
-pub fn fallback_goal(prepared: &[Msg]) -> String {
-    prepared
+/// `current` = ข้อความที่ผู้ใช้เพิ่งส่ง → ใช้ตอนแชทใหม่ (ยังไม่มีประวัติให้หา anchor)
+/// ⚠️ parity: คู่กับ fallbackGoal ใน affect.js
+pub fn fallback_goal(prepared: &[Msg], current: &str) -> String {
+    if let Some((_, c)) = prepared
         .iter()
         .find(|(role, content)| role == "user" && analyze(content).actionable)
-        .map(|(_, c)| c.clone())
-        .unwrap_or_default()
+    {
+        return c.clone();
+    }
+    let cur = current.trim();
+    if !cur.is_empty() && analyze(cur).actionable {
+        return cur.to_string();
+    }
+    String::new()
 }
 
 // ---------------------------------------------------------------------
@@ -886,7 +894,7 @@ mod tests {
             m("user", "ช่วยแก้บั๊กในเกมให้ฉันด้วย"),
         ];
         let p = prepare_session_history(&hist, 8, 1200, 8000);
-        let g = fallback_goal(&p);
+        let g = fallback_goal(&p, "ทำต่อ");
         assert!(g.contains("แก้บั๊ก"), "fallback ต้องข้ามคำบ่น: {g}");
         assert!(!g.contains("ฮ่วย"), "fallback ต้องไม่ใช้คำบ่น: {g}");
     }
@@ -895,7 +903,36 @@ mod tests {
     fn fallback_goal_empty_without_actionable_user_message() {
         let hist = vec![m("assistant", "สวัสดี")];
         let p = prepare_session_history(&hist, 8, 1200, 8000);
-        assert!(fallback_goal(&p).is_empty());
+        assert!(fallback_goal(&p, "สวัสดี").is_empty());
+    }
+
+    #[test]
+    fn fallback_goal_complaint_with_request_word_is_the_goal() {
+        // "แล้ว" อยู่ในลิสต์คำขอ → "มันพังอีกแล้ว" ถือเป็นงาน (ผู้ใช้บ่น = สั่งให้แก้)
+        let p = prepare_session_history(&[], 8, 1200, 8000);
+        assert!(fallback_goal(&p, "มันพังอีกแล้ว").contains("พัง"));
+        assert!(fallback_goal(&p, "หวัดดี").is_empty());
+    }
+
+    #[test]
+    fn fallback_goal_uses_current_message_in_new_chat() {
+        // แชทใหม่ = ยังไม่มีประวัติ → ข้อความที่เพิ่งส่งคือเป้าหมายเอง (รอบ 14)
+        let p = prepare_session_history(&[], 8, 1200, 8000);
+        let g = fallback_goal(&p, "ช่วยแก้บั๊กในเกมให้ฉันด้วย");
+        assert!(g.contains("แก้บั๊ก"), "แชทใหม่ต้องได้ goal จากข้อความปัจจุบัน: {g}");
+    }
+
+    #[test]
+    fn fallback_goal_prefers_history_over_current() {
+        // ประวัติมี anchor เก่า → ใช้ของเก่า (เป้าหมายเดิมของแชท) ไม่ใช่ข้อความล่าสุด
+        let hist = vec![
+            m("user", "ช่วยแก้บั๊กในเกมให้ฉันด้วย"),
+            m("assistant", "แก้แล้วครับ"),
+            m("user", "ทำต่อ"),
+        ];
+        let p = prepare_session_history(&hist, 8, 1200, 8000);
+        let g = fallback_goal(&p, "ทำต่อ");
+        assert!(g.contains("แก้บั๊ก"), "ต้องยึดเป้าหมายเดิม: {g}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { store, type StoreState } from "../store";
 import Icon from "./icons";
-import ModelPicker, { AffectModelPicker } from "./ModelPicker";
+import ModelPicker from "./ModelPicker";
 
 export default function InputBar({
   state,
@@ -134,9 +134,8 @@ export default function InputBar({
         <span className="spacer" />
 
         {/* ---- เลือกโมเดล: อยู่ใต้แชท (ปุ่มตัดข้อความ + เมนูเลือก) ---- */}
+        {/* AFFECT ใช้โมเดลหลักเสมอ (รอบ 14) — ไม่มีตัวเลือกโมเดลที่ 2 */}
         <ModelPicker state={state} />
-        {/* ---- โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก ---- */}
-        <AffectModelPicker state={state} />
       </div>
     </div>
   );

@@ -341,7 +341,6 @@
           <span id="planSlot"></span>
           <span class="composer-spacer"></span>
           <label class="model-wrap">โมเดล<select id="model" class="ctl"><option value="">กำลังโหลดโมเดล…</option></select></label>
-          <label class="model-wrap" title="โมเดลที่ใช้อ่านอารมณ์ผู้ใช้ (แยกจากโมเดลหลัก) — ตั้งโมเดลเร็วไว้จะเร็วขึ้น · ว่าง = ใช้โมเดลหลัก">อารมณ์<select id="affectModel" class="ctl"><option value="">ตามโมเดลหลัก</option></select></label>
         </div>
       </div>
     </div>
@@ -428,7 +427,7 @@
 <script>
 /* ================= state + sessions (like OpenCode) ================= */
 const $ = (id) => document.getElementById(id);
-const chat = $("chat"), go = $("go"), modelSel = $("model"), affectModelSel = $("affectModel"), main = $("main"), promptBar = $("bar");
+const chat = $("chat"), go = $("go"), modelSel = $("model"), main = $("main"), promptBar = $("bar");
 
 /* ================= v17: auth (setup/login/register) — บังคับก่อนดูอะไร ---------------- */
 (async () => {
@@ -1595,38 +1594,7 @@ $("keySave").onclick = async () => {
       g.appendChild(o);
     }
     modelSel.appendChild(g);
-    // ---- โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก ----
-    // แสดงทุกโมเดล (ไม่กรอง tool calling) — โมเดลอ่านอารมณ์ไม่ต้องเรียก tool
-    if (affectModelSel) {
-      affectModelSel.innerHTML = "";
-      const adef = document.createElement("option");
-      adef.value = ""; adef.textContent = "ตามโมเดลหลัก";
-      affectModelSel.appendChild(adef);
-      const afree = r.models.filter((m) => m.free).sort((a, b) => (b.context || 0) - (a.context || 0));
-      if (afree.length) {
-        const ag = document.createElement("optgroup");
-        ag.label = "Free (" + afree.length + ")";
-        for (const m of afree) {
-          const o = document.createElement("option");
-          o.value = m.id;
-          o.textContent = m.name;
-          ag.appendChild(o);
-        }
-        affectModelSel.appendChild(ag);
-      }
-      const apaid = r.models.filter((m) => !m.free).sort((a, b) => (b.context || 0) - (a.context || 0));
-      if (apaid.length) {
-        const ag2 = document.createElement("optgroup");
-        ag2.label = "เสียเงิน (" + apaid.length + ")";
-        for (const m of apaid) {
-          const o = document.createElement("option");
-          o.value = m.id;
-          o.textContent = m.name;
-          ag2.appendChild(o);
-        }
-        affectModelSel.appendChild(ag2);
-      }
-    }
+    // AFFECT ใช้โมเดลหลักเสมอ (รอบ 14) — ไม่มีตัวเลือกโมเดลที่ 2
     renderSidebar();
   } catch (e) {
     modelSel.disabled = true;
@@ -1666,8 +1634,7 @@ async function run(ov = {}) {
   const body = {
     task,
     model: modelSel.value || undefined,
-    // โมเดล "อ่านอารมณ์" แยก (รอบ #11) — ว่าง = ใช้โมเดลหลัก
-    affectModel: (affectModelSel && affectModelSel.value) ? affectModelSel.value : undefined,
+    // AFFECT ใช้โมเดลหลักเสมอ (รอบ 14) — ไม่มีตัวเลือกโมเดลที่ 2
     history,
     temp: $("temp").value === "" ? undefined : parseFloat($("temp").value),
     maxSteps: parseInt($("steps").value, 10) || undefined,
