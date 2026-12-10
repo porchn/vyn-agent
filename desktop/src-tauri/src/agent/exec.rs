@@ -146,6 +146,8 @@ pub struct ToolCtx {
     pub on_plan: Option<PlanSink>,
     /// spec ของ tool ที่เพิ่งสร้างสำเร็จใน run นี้ (live-spec injection)
     pub live_specs: Arc<parking_lot::Mutex<Vec<Value>>>,
+    /// รอบ #15: ไฟล์ที่ sub-agent ปัจจุบันแก้ได้ (None = ไม่จำกัด)
+    pub scope: Option<Vec<String>>,
 }
 
 impl ToolCtx {
@@ -622,6 +624,15 @@ fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
 // ---------------------------------------------------------------------
 fn tool_file_edit(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let rel = arg_str(args, "path");
+    // รอบ #15: sub-agent แก้ไฟล์ได้เฉพาะใน scope ที่ main อนุญาต
+    if let Some(scope) = &ctx.scope {
+        if !crate::agent::delegate::check_scope(&rel, scope) {
+            return Err(AppError::msg(format!(
+                "scope violation: {rel} is outside the delegated scope ({})",
+                scope.join(", ")
+            )));
+        }
+    }
     let abs = safe_project_path(&rel, &ctx.root)?;
     if !is_text_ext(&abs) {
         return Err(AppError::msg("Only text files can be edited"));

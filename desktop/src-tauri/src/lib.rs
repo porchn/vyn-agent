@@ -47,6 +47,8 @@ pub struct QueuedRun {
     pub api_key: Option<String>,
     /// ที่มาของ key (ไว้ log ให้ผู้ใช้รู้ว่าใช้ key ตัวไหน)
     pub key_source: String,
+    /// เปิดโหมดมอบงานย่อย (รอบ #15) — main แตกงานแล้วให้ sub-agent ทำชิ้นเล็ก
+    pub delegate: Option<bool>,
 }
 
 /// สถานะการรันของ "หนึ่งแชท" — แยกกันทุกแชท ไม่มี state ใดร่วมกัน

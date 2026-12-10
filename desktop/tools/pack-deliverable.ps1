@@ -52,7 +52,10 @@ $include = @(
   # round 14 - single model (AFFECT uses the main model)
   "test-affect.js",
   "docs\superpowers\specs\2026-12-06-single-model-affect-design.md",
-  "docs\superpowers\plans\2026-12-06-single-model-affect.md"
+  "docs\superpowers\plans\2026-12-06-single-model-affect.md",
+  # round 15 - main/sub delegation (decompose -> delegate -> verify -> merge)
+  "docs\superpowers\specs\2026-12-08-main-sub-delegation-design.md",
+  "docs\superpowers\plans\2026-12-08-main-sub-delegation.md"
 )
 
 $stage = Join-Path $env:TEMP "ta-zip-stage"

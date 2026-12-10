@@ -1135,6 +1135,7 @@ class Store {
         mode: this.state.settings.mode,
         planMode: this.state.settings.planMode,
         specMode: this.state.settings.specMode,
+        delegate: this.state.settings.delegate,
         ws: this.sessionWorkspaceId(sessionId),
         sid: this.state.sid,
         chat: sessionId,

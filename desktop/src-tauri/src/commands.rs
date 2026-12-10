@@ -153,6 +153,8 @@ pub async fn ask(
     sid: Option<String>,
     chat: Option<String>,
     run_id: Option<String>,
+    // รอบ #15: เปิดโหมดมอบงานย่อย (ไม่ระบุ = เปิด · env AGENT_NO_DELEGATION=1 ปิดบังคับ)
+    delegate: Option<bool>,
 ) -> Result<String, String> {
     // ---- validate (ไม่รับค่ามั่วจาก client — เหมือน JS) ----
     let raw_task = task.trim().to_string();
@@ -204,6 +206,9 @@ pub async fn ask(
     let use_steps = max_steps
         .map(|s| s.clamp(4, 24))
         .unwrap_or(if mode_n == "code" { 24 } else { 12 });
+
+    // ---- รอบ #15: โหมดมอบงานย่อย (ค่าเริ่มต้น = เปิด) ----
+    let use_delegate = delegate.unwrap_or(true) && !config::delegation_off();
 
     // ---- ประวัติแชท: ส่งข้อความ "ดิบ" ให้ agent::affect จัดการเอง ----
     // ⚠️ เดิมตัด `.rev().take(8)` ที่นี่ → ทิ้ง anchor (เป้าหมายเดิมของแชท) ก่อน
@@ -302,6 +307,7 @@ pub async fn ask(
         ws_name: Some(ws_obj.name.clone()),
         api_key,
         key_source,
+        delegate: Some(use_delegate),
     };
 
     // ---- คิว + จองสิทธิ์รัน (แยกตามแชท) ----
@@ -491,6 +497,8 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         on_plan: Some(Arc::new(move |p: PlanFile| {
             emit_event(&app_plan, AgentEvent::Plan(p), &rid_plan);
         })),
+        // รอบ #15: โหมดมอบงานย่อย
+        delegate: run.delegate.unwrap_or(false),
         ..Default::default()
     };
 
@@ -1547,6 +1555,7 @@ mod tests {
             ws_name: None,
             api_key: None,
             key_source: String::new(),
+            delegate: None,
         }
     }
 }

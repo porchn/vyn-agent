@@ -61,6 +61,10 @@ pub fn checkpoints_off() -> bool {
 pub fn evals_off() -> bool {
     std::env::var("AGENT_NO_EVALS").as_deref() == Ok("1")
 }
+/// สวิตช์จาก env — ปิดโหมดมอบงานย่อย (รอบ #15)
+pub fn delegation_off() -> bool {
+    std::env::var("AGENT_NO_DELEGATION").as_deref() == Ok("1")
+}
 
 // =====================================================================
 // API KEY — หา key ให้เจอ (เหมือน research-agent.js getApiKey)

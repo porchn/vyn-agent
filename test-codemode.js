@@ -3,7 +3,7 @@
  * ครอบคลุม:
  *  A) flow จริง: file_read → file_edit → run_command (ต้องได้ output "PASS") → คำตอบจบ
  *  B) run_command destructive (rm -rf /) ต้องถูก block และ error กลับเข้า context ได้
- *  C) getTools("code") มี 14 tools / research มี 12 (ไม่มี code tools)
+ *  C) getTools("code") มี 15 tools / research มี 13 (ไม่มี code tools)
  *  D) system prompt โหมด code มี VERIFICATION GATE — research ไม่มี
  *  E) file_edit แบบ oldString ซ้ำหลายจุด → ต้อง error ให้เพิ่ม context (ACI: ทำพลาดยาก)
  *  F) file_grep คืน path:line ถูกไฟล์
@@ -137,9 +137,9 @@ const sysPrompt = (body) => body.messages.find((m) => m.role === "system")?.cont
   // -------- Scenario C/D: tools list + system prompt โหมด research --------
   const codeT = getTools("code"), resT = getTools("research");
   // 257696d เพิ่ม PROJECT_READ_TOOLS (file_list + file_grep) เข้าทุกโหมด
-  // รอบ #13: ตัด get_datetime ออกจาก tool list → code 14 / research 12
-  assert("C1 code mode มี 14 tools", codeT.length === 14);   // 9 built-in + 2 project-read + 2 code + tool_create (Circuit 2)
-  assert("C2 research mode มี 12 tools", resT.length === 12); // 9 built-in + 2 project-read + tool_create
+  // รอบ #13: ตัด get_datetime ออกจาก tool list → code 14 / research 12 · รอบ #15: +task_verify → code 15 / research 13
+  assert("C1 code mode มี 15 tools", codeT.length === 15);   // 10 built-in + 2 project-read + 2 code + tool_create (Circuit 2)
+  assert("C2 research mode มี 13 tools", resT.length === 13); // 10 built-in + 2 project-read + tool_create
   assert("C3 research ไม่มี run_command", !resT.some((t) => t.function.name === "run_command"));
 
   // -------- Scenario C4: โหมดวางแผน/สเปก = รอบอ่านอย่างเดียว (ห้ามแก้ไฟล์/รันคำสั่ง) --------

@@ -40,4 +40,5 @@ desktop/tools/shot-*.png
 desktop/tools/*.png
 desktop/tools/*.log
 desktop/*.log
+desktop/r15-quality.json
 desktop-rust-port.zip

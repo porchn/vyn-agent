@@ -128,6 +128,16 @@ export default function InputBar({
           <Icon name="clipboard" size={12} /> สเปก
           {state.settings.specMode ? "เปิด" : "ปิด"}
         </button>
+        <button
+          className={`composer-mode ${state.settings.delegate ? "on" : ""}`}
+          onClick={() => {
+            store.updateSettings({ delegate: !state.settings.delegate });
+          }}
+          title="โหมดมอบงานย่อย: main แตกงานเป็นชิ้นเล็กที่ตรวจได้ → ให้ sub-agent ทำ → main ตรวจผ่านแล้วค่อยรวม"
+        >
+          <Icon name="clipboard" size={12} /> มอบงาน
+          {state.settings.delegate ? "เปิด" : "ปิด"}
+        </button>
         <span className="hint">
           Enter เพื่อส่ง · Shift+Enter เพื่อขึ้นบรรทัดใหม่
         </span>

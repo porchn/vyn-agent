@@ -1452,6 +1452,79 @@ scope_key(root) = sanitize(basename(root)) + "-" + md5(normalized_path)[0..8]
 | `desktop/tools/measure-affect-main-model.mjs` | วัด: โมเดลไหนทำ AFFECT ได้ + ใช้เวลาเท่าไหร่ |
 | `desktop/tools/verify-round14.mjs` | CDP บนแอปจริง — ไม่มีปุ่มโมเดลที่ 2 · AFFECT สำเร็จด้วยโมเดลหลัก · ยังมี SESSION FOCUS |
 
+### 9.21 🧩 มอบงานย่อย — main แตกงาน → sub ทำ → main ตรวจ (รอบ 15 เฟส 1)
+
+สเปก: `docs/superpowers/specs/2026-12-08-main-sub-delegation-design.md` (v2) · แผน: `docs/superpowers/plans/2026-12-08-main-sub-delegation.md`
+
+**ปัญหาที่แก้:** เดิม main ทำทุกอย่างเอง → บริบทแชทเติบจนหลุดเป้าหมาย และ **งานตรวจงานของ main เพิ่มขึ้น** (ต้องอ่าน diff เองทั้งหมด) · Rust ยังไม่มี sub-agent ที่ใช้ได้เลย (`run_subagent()` ไม่มีที่ไหนเรียก · `exec.rs` ให้ `research_subagent` ตอบ error เสมอ)
+
+**หลักการ (เฟส 1):**
+1. ตัดงานใหญ่เป็นชิ้นเล็กที่ **สั้น · ตรวจได้ · ไม่ต้องใช้บริบทแชท** → มอบ sub-agent (context สะอาด)
+2. **ชั้นเครื่องตรวจก่อน** (`file:<path> exists|contains:<text>|not-contains:<text>`) → ผ่านแล้วปิดงานอัตโนมัติ โดย main ไม่เสียโทเคน
+3. ที่เหลือ = **ชั้น LLM**: main อ่าน diff แล้วเรียก `task_verify (pass|fail|escalate)` พร้อมเหตุผล + หลักฐาน `file:line`
+4. **gate**: ถ้ายังมีงานค้าง main จบรอบไม่ได้ (ตรวจให้ครบก่อน) — เกิน 3 ครั้ง = escalate แล้วจบ
+5. **หลักฐานจาก diff จริง** (checkpoint) ไม่ใช่คำบอกเล่าของ sub · sub แก้ได้เฉพาะไฟล์ใน `scope` (นอก scope = error)
+
+#### ไฟล์ที่แตะ (Rust ↔ JS parity)
+
+| ไฟล์ | Rust | JS |
+|---|---|---|
+| โมดูลใหม่ | `desktop/src-tauri/src/agent/delegate.rs` (ใหม่ — 8 เทสต์) | helper 4 ตัวใน `research-agent.js` (`parseAccept` · `checkScope` · `runMachineCheck` · `buildReport`) |
+| prompt | `prompt.rs` → `DELEGATE_RULES` · `SUB_RULES` · `sub_system_prompt()` | `research-agent.js` → `DELEGATE_RULES` · `SUB_RULES` · `SUB_SYSTEM_PROMPT` (คัดลอกตรง ๆ — parity เทียบทุกตัวอักษร) |
+| tool spec | `tools.rs` → `research_subagent(goal/brief/scope/accept)` · `task_verify` · `subagent_specs()` | `research-agent.js` → `TOOL_SPECS` + `SUBAGENT_TOOLS` |
+| scope | `exec.rs` → `ToolCtx.scope` → `tool_file_edit` | `research-agent.js` → `toolFileEdit` (ctx.scope) |
+| dispatch + gate | `agent/mod.rs` → `delegate_tasks()` · `task_verify()` · gate ใน `agent_loop` | `research-agent.js` → `delegateTasks()` · `taskVerify()` · gate ใน `agentLoopCore` |
+| สวิตช์ | `commands.rs` (`ask(delegate)`) · `lib.rs` (`QueuedRun.delegate`) · `config.rs` (`AGENT_NO_DELEGATION`) | `server.js` (`parsed.delegate`) · `ui.html` (ปุ่ม 🧩) |
+| UI | `types.ts` · `api.ts` · `store.ts` · `InputBar.tsx` (ปุ่ม 🧩 "มอบงาน") | `ui.html` (ปุ่ม 🧩) |
+
+#### ตัวเลขจริง (วัดบนแอปจริง — `desktop/tools/verify-round15.mjs`)
+
+**baseline** (แอปรอบ 14 · main ทำเองทั้งหมด · โมเดล `stealth/tinsel-alpha`)
+
+| งาน | ผ่าน | LLM call (main) | token in | เวลา |
+|---|---|---|---|---|
+| F1 แก้บั๊ก | ✅ | — | 15,511 | 37.7 วิ |
+| F2 เพิ่มฟีเจอร์ | ✅ | — | 26,444 | 42.3 วิ |
+| F3 หาไฟล์ | ✅ | — | 4,457 | 13.6 วิ |
+| **รวม** | **3/3** | | **~46.4k** | ~93.6 วิ |
+
+**after** (แอปรอบ 15 · เปิดโหมดมอบงาน · โมเดลเดิม) — คุณภาพไม่ตก
+
+| งาน | ผ่าน | call (main) | token in | เวลา | มอบงานย่อย? |
+|---|---|---|---|---|---|
+| F1 | ✅ | 6 | 18,504 | 45.2 วิ | ไม่ (งานเล็ก → ทำเอง ตามกฎ) |
+| F2 | ✅ | 8 | 27,162 | 34.7 วิ | ไม่ |
+| F3 | ✅ | 2 | 5,458 | 15.1 วิ | ไม่ |
+| **รวม** | **3/3 ✅** | | **~51.1k** (+10%) | ~95 วิ | **0 scope violation** |
+
+> token เพิ่ม ~10% = กฎ DELEGATE_RULES ที่ inject ใน system prompt (~300 tok/step) + รูปแบบคำตอบ 3 หัวข้อ — แลกกับ "งานใหญ่ไม่หลุดบริบทแชท"
+
+**after (โมเดล `nvidia/nemotron-3.5-lightning:free`)** — โมเดลนี้ verbose มาก (ใช้แทนโมเดลเดิมที่ถูกถอดออกจาก OpenRouter)
+
+| งาน | ผ่าน | call | token in | เวลา |
+|---|---|---|---|---|
+| F1 | ✅ | 9 | 29,956 | 52.9 วิ |
+| F2 | ✅ (ชน maxSteps 24) | 24 | 109,039 | 107.5 วิ |
+| F3 | ✅ | 5 | 14,523 | 42.2 วิ |
+| F4 งาน 2 ไฟล์ | ❌ (ชน maxSteps 24 · ไม่ได้แตะไฟล์) | 24 | 108,002 | 143.7 วิ |
+
+**โปรบกลไกมอบงานย่อย** (`desktop/tools/probe-delegate.mjs` — งาน 2 ไฟล์ที่สั่งให้โมเดลแตกเป็นงานย่อย) → **กลไกทำงานจริงครบทุกชั้น**:
+
+```
+🧩 delegation เปิด — main อาจแตกงานแล้วมอบให้ sub-agent ทำ      ← DELEGATE_RULES เข้า system prompt
+→ research_subagent({brief, goal, scope:["src/calc.js"], accept:["file:src/calc.js contains: return a + b"]})
+🧩 delegated d1 · scope=[src/calc.js] · accept=[file:src/calc.js contains: return a + b]
+  spawning d1 for brief: "Fix add() bug in src/calc.js ..."     ← sub ได้ context สะอาด (log ติดป้าย [sub d1])
+[sub d1] → file_read → file_edit (มี checkpoint ก่อนแก้)
+⚠️ verify d3 ไม่ผ่าน (เครื่องตรวจ): file:src/util.js exists · file:src/util.js contains:slugify → main ต้องตรวจเอง
+```
+
+#### ข้อค้นพบสำคัญ (ต้องแก้ในเฟส 2)
+
+1. **sub-agent แก้ไฟล์ที่ยังไม่มีไม่ได้** — `file_edit` ต้องมีไฟล์อยู่แล้ว และ `file_write` ถูกตัดออกจากชุด tool ของ sub (และอนุญาตแค่ `reports/`) → **งานที่ต้อง "สร้างไฟล์ใหม่" ต้องทำเอง** (ชั้นเครื่องตรวจจับได้ → บังคับให้ main ตรวจเอง ✓) · เฟส 2 ควรให้ sub สร้างไฟล์ใหม่ได้ภายใน scope
+2. **โมเดลหลักที่ผู้ใช้ใช้อยู่ถูกถอดออกจาก OpenRouter** (`stealth/tinsel-alpha` ไม่อยู่ในลิสต์แล้ว) → ตอนที่ดึงลิสต์สำเร็จ แอปจะ error ตรง ๆ ("Model not found or doesn't support tool calling") — ต้องให้ผู้ใช้เลือกโมเดลใหม่ (ฟรีที่มี tools: `nvidia/nemotron-3.5-lightning:free` ฯลฯ)
+3. **โมเดลฟรีที่ verbose มากจบงานไม่ทัน** (F2/F4 ชน maxSteps) → ต้องวัด "งานต่อก้าว" ไม่ใช่แค่คุณภาพผลสุดท้าย
+
 ## 10. คำสั่งที่ใช้ตรวจงาน (copy-ready)
 
 ```powershell

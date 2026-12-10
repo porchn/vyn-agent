@@ -302,6 +302,8 @@ async function runTask(parsed, res) {
     specTL = false; // เหมือนกัน — spec เสร็จแล้ว
   }
   const modeN = mode === "code" ? "code" : "research"; // กันค่าที่ไม่รู้จัก
+  // รอบ #15: โหมดมอบงานย่อย (ไม่ระบุ = เปิด · env AGENT_NO_DELEGATION=1 ปิดบังคับ)
+  const useDelegate = parsed.delegate !== false && process.env.AGENT_NO_DELEGATION !== "1";
   // งานจากคิว: header ส่งไปแล้วตอนส่ง event "queued" — ห้าม writeHead ซ้ำ (throw = ค้าง running)
   if (!res.headersSent) {
     res.writeHead(200, {
@@ -362,6 +364,7 @@ async function runTask(parsed, res) {
       planMode: planTL,
       specMode: specTL,
       approvedPlan,
+      delegate: useDelegate,
       // v16 workspace: run นี้ทำงานกับพื้นที่ทำงานที่เลือก (tools ไฟล์/run_command หมายถึงโฟลเดอร์นั้น)
       root: findWs(parsed.ws)?.dir || __dirname,
       wsName: findWs(parsed.ws)?.name || "",

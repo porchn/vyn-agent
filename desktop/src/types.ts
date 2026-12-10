@@ -181,6 +181,8 @@ export interface Settings {
   planMode: boolean;
   /** โหมดสเปก (Kiro) — requirements → design → tasks ก่อนลงมือ (งานใหญ่) */
   specMode: boolean;
+  /** โหมดมอบงานย่อย (รอบ 15) — main แตกงานเป็นชิ้นเล็กแล้วให้ sub-agent ทำ */
+  delegate: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -191,6 +193,7 @@ export const DEFAULT_SETTINGS: Settings = {
   workspaceId: null,
   planMode: false,
   specMode: false,
+  delegate: true,
 };
 
 /**

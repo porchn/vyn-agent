@@ -256,5 +256,152 @@ if (jsAffect.includes("function fallbackGoal(prepared, current)"))
   ok("js: fallbackGoal รับข้อความปัจจุบัน");
 else fail("js: fallbackGoal รับข้อความปัจจุบัน");
 
+// ---------------------------------------------------------------- รอบ #15: main/sub delegation
+const rustDelegate = read("desktop\\src-tauri\\src\\agent\\delegate.rs");
+const uiStore = read("desktop\\src\\store.ts");
+
+// (ก) prompt 2 ชุด ต้องตรงกันทุกตัวอักษร
+const rustDelRules = rustPrompt.match(/pub const DELEGATE_RULES: &str = r#"([\s\S]*?)"#;/)?.[1];
+const jsDelRules = jsAgent.match(/const DELEGATE_RULES = `([\s\S]*?)`;/)?.[1];
+if (rustDelRules === undefined || jsDelRules === undefined) fail("DELEGATE_RULES: อ่านไม่ได้");
+else cmpExact("DELEGATE_RULES", rustDelRules, jsDelRules);
+
+const rustSubRules = rustPrompt.match(/pub const SUB_RULES: &str = r#"([\s\S]*?)"#;/)?.[1];
+const jsSubRules = jsAgent.match(/const SUB_RULES = `([\s\S]*?)`;/)?.[1];
+if (rustSubRules === undefined || jsSubRules === undefined) fail("SUB_RULES: อ่านไม่ได้");
+else cmpExact("SUB_RULES", rustSubRules, jsSubRules);
+
+// prompt คู่งาน = system prompt ของ research + กฎคู่งาน (ทั้ง 2 ฝั่ง)
+if (rustPrompt.includes("format!(\"{SYSTEM_PROMPT}{SUB_RULES}\")")) ok("rust: sub_system_prompt = SYSTEM_PROMPT + SUB_RULES");
+else fail("rust: sub_system_prompt = SYSTEM_PROMPT + SUB_RULES");
+if (jsAgent.includes("const SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES;")) ok("js: SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES");
+else fail("js: SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES");
+
+// (ข) tool spec: research_subagent รับ brief/goal/scope/accept + มี task_verify
+for (const [name, lit] of [
+  ["research_subagent: goal", 'the chat goal this task belongs to'],
+  ["research_subagent: scope", "files the sub-agent may edit"],
+  ["research_subagent: accept", "pass criteria: file:<path> exists | file:<path> contains:<text> | file:<path> not-contains:<text>"],
+  ["research_subagent: brief", "self-contained brief: goal, files, expected output, what NOT to do"],
+  ["task_verify: description", "Close ONE delegated task: pass | fail | escalate. Evidence must be file:line."],
+  ["task_verify: id", "task id from research_subagent"],
+]) {
+  const inR = rustTools.includes(lit);
+  const inJ = jsAgent.includes(lit);
+  if (inR && inJ) ok("tool spec: " + name);
+  else fail("tool spec: " + name, "rust=" + inR + " js=" + inJ);
+}
+
+// (ค) จำนวน tool ต้องตรงกัน: code 15 / research 13 / sub 7
+const rustCounts = {
+  code: num(/assert_eq!\(code\.len\(\), (\d+)/, rustTools),
+  research: num(/assert_eq!\(research\.len\(\), (\d+)/, rustTools),
+  sub: num(/assert_eq!\(names\.len\(\), (\d+)/, rustTools),
+};
+let jsCounts = null;
+let jsSubNames = [];
+try {
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const ra = req(ROOT + "\\research-agent.js");
+  jsCounts = {
+    code: String(ra.getTools("code").length),
+    research: String(ra.getTools("research").length),
+    sub: String(ra.SUBAGENT_TOOLS.length),
+  };
+  jsSubNames = ra.SUBAGENT_TOOLS.map((t) => t.function.name);
+} catch (e) {
+  fail("js tool counts: โหลด research-agent.js ไม่ได้", String(e.message || e));
+}
+if (jsCounts) {
+  for (const k of ["code", "research", "sub"]) {
+    if (rustCounts[k] === jsCounts[k]) ok("tool count: " + k + " = " + rustCounts[k]);
+    else fail("tool count: " + k, "rust=" + rustCounts[k] + " js=" + jsCounts[k]);
+  }
+  // (ง) ชุด tool ของ sub-agent: มี file_edit · ไม่มี run_command/task_verify/file_write
+  const want = [
+    ["file_edit", true],
+    ["run_command", false],
+    ["task_verify", false],
+    ["file_write", false],
+    ["memory_save", false],
+    ["js_eval", false],
+  ];
+  for (const [n, shouldHave] of want) {
+    const has = jsSubNames.includes(n);
+    if (has === shouldHave) ok("sub tools: " + n + (has ? " มี" : " ไม่มี"));
+    else fail("sub tools: " + n, "js ควรเป็น " + (shouldHave ? "มี" : "ไม่มี"));
+  }
+}
+
+// (ง2) รายการ exclude ของ sub-agent ต้องตรงกันทั้ง 2 ฝั่ง
+const rustExcludeSrc = rustTools.match(/const SUBAGENT_EXCLUDE: &\[&str\] = &\[([\s\S]*?)\];/)?.[1] || "";
+const jsExcludeSrc = jsAgent.match(/const SUBAGENT_EXCLUDE = new Set\(\[([\s\S]*?)\]\);/)?.[1] || "";
+const rustEx = [...rustExcludeSrc.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();
+const jsEx = [...jsExcludeSrc.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();
+if (rustEx.length && rustEx.join(",") === jsEx.join(",")) ok("SUBAGENT_EXCLUDE ตรงกัน (" + rustEx.length + " ตัว)");
+else fail("SUBAGENT_EXCLUDE ตรงกัน", "rust=" + rustEx.join(",") + " js=" + jsEx.join(","));
+for (const [name, lit] of [
+  ["rust: sub ได้ file_edit", 'assert!(names.contains(&"file_edit")'],
+  ["rust: sub ไม่ได้ run_command", 'assert!(!names.contains(&"run_command")'],
+  ["rust: sub ไม่ได้ task_verify", 'assert!(!names.contains(&"task_verify")'],
+]) {
+  if (rustTools.includes(lit)) ok(name);
+  else fail(name, "ไม่พบ '" + lit + "'");
+}
+
+// (จ) ค่าคงที่ของ delegation ต้องตรงกัน
+for (const [name, re, jre] of [
+  ["MAX_TASKS_PER_ROUND", /pub const MAX_TASKS_PER_ROUND: usize = (\d+);/, /const MAX_TASKS_PER_ROUND = (\d+);/],
+  ["MAX_SCOPE_FILES", /pub const MAX_SCOPE_FILES: usize = (\d+);/, /const MAX_SCOPE_FILES = (\d+);/],
+  ["MAX_ACCEPT", /pub const MAX_ACCEPT: usize = (\d+);/, /const MAX_ACCEPT = (\d+);/],
+  ["MAX_RETRIES", /pub const MAX_RETRIES: u8 = (\d+);/, /const MAX_RETRIES = (\d+);/],
+  ["MAX_GATE_HITS", /pub const MAX_GATE_HITS: u32 = (\d+);/, /const MAX_GATE_HITS = (\d+);/],
+]) {
+  const a = num(re, rustDelegate + rustMod);
+  const b = num(jre, jsAgent);
+  if (a !== null && b !== null && a === b) ok("const: " + name + " = " + a);
+  else fail("const: " + name, "rust=" + a + " js=" + b);
+}
+
+// (ฉ) ข้อความสำคัญต้องตรงกัน (scope violation · gate · task_verify)
+for (const [name, lit] of [
+  ["ข้อความ: scope violation", "scope violation: "],
+  ["ข้อความ: scope violation ท้าย", "is outside the delegated scope ("],
+  ["ข้อความ: gate ยังตรวจไม่ครบ", "ยังตรวจงานที่มอบหมดไม่ครบ: "],
+  ["ข้อความ: gate บอกวิธีตรวจ", "escalate เมื่อผ่านไม่ได้ใน 1 รอบ"],
+  ["ข้อความ: task_verify ผ่าน", "แล้ว (ผ่าน)"],
+  ["ข้อความ: delegated log", "delegated "],
+  ["ข้อความ: machine verify ผ่าน", "ผ่าน (เครื่องตรวจ): "],
+  ["ข้อความ: delegation ปิด", "delegation is off"],
+]) {
+  const inR = (rustMod + rustExec + rustDelegate).includes(lit);
+  const inJ = jsAgent.includes(lit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
+}
+
+// (ช) plumbing ของสวิตช์ (Rust → UI และ JS)
+for (const [name, src, lit] of [
+  ["rust: ask รับ delegate", rustCommands, "delegate: Option<bool>"],
+  ["rust: QueuedRun มี delegate", rustLib, "pub delegate: Option<bool>,"],
+  ["rust: RunOptions ส่ง delegate", rustCommands, "delegate: run.delegate.unwrap_or(false)"],
+  ["rust: env ปิด delegation", rustConfig, "AGENT_NO_DELEGATION"],
+  ["rust: RunOptions มีฟิลด์ delegate", rustMod, "pub delegate: bool,"],
+  ["rust: scope enforcement ใน exec", rustExec, "scope violation:"],
+  ["js: server ส่ง delegate", jsServer, "delegate: useDelegate"],
+  ["js: server parse delegate", jsServer, "parsed.delegate"],
+  ["ui.html: ปุ่มมอบงาน", uiHtml, "มอบงาน"],
+  ["ui.html: ส่ง delegate", uiHtml, "delegate: delegateOn"],
+  ["ui: types มี delegate", uiTypes, "delegate: boolean;"],
+  ["ui: types default delegate", uiTypes, "delegate: true,"],
+  ["ui: api ส่ง delegate", uiApi, "delegate?: boolean"],
+  ["ui: store ส่ง delegate", uiStore, "delegate: this.state.settings.delegate"],
+  ["ui: input bar ปุ่มมอบงาน", uiInputBar, "มอบงาน"],
+]) {
+  if (src.includes(lit)) ok(name);
+  else fail(name, "ไม่พบ '" + lit + "'");
+}
+
 console.log(bad ? "\nFAIL " + bad : "\nPASS — parity ตรงทุกจุด");
 process.exit(bad ? 1 : 0);

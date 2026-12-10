@@ -153,6 +153,48 @@ const assert = (c, msg) => { results.push(c); console.log((c ? "✅" : "❌") + 
       assert(ra.repeatWarning("calculator", "", 5) === "", "G: tool ที่ไม่มี path = ไม่เตือน");
     }
 
+    // H: delegation helpers (รอบ #15 — parity กับ Rust agent/delegate.rs)
+    {
+      // parseAccept — รูปแบบที่ตรวจได้ด้วยเครื่อง / อย่างอื่น = ให้ main ตัดสิน
+      assert(ra.parseAccept("file:a.js exists")?.kind === "exists", "H: parse exists");
+      assert(ra.parseAccept("file:a.js contains:fn x")?.kind === "contains", "H: parse contains");
+      assert(ra.parseAccept("file:a.js not-contains:XXX")?.kind === "not-contains", "H: parse not-contains");
+      assert(ra.parseAccept("file:a.js contains:fn x")?.text === "fn x", "H: parse contains เก็บ text");
+      assert(ra.parseAccept("งานนี้ดีแล้ว") === null, "H: ข้อความธรรมดา = null (ให้ main ตัดสิน)");
+      assert(ra.parseAccept("file: exists") === null, "H: path ว่าง = null");
+      // checkScope — ไฟล์นอก scope ถูกบล็อก + path escape
+      const scope = ["src/a.js"];
+      assert(ra.checkScope("src/a.js", scope), "H: ไฟล์ใน scope");
+      assert(ra.checkScope(".\\src\\a.js", scope), "H: path Windows เทียบได้");
+      assert(!ra.checkScope("src/b.js", scope), "H: ไฟล์นอก scope");
+      assert(!ra.checkScope("../x.js", scope), "H: path escape ถูกบล็อก");
+      assert(ra.checkScope("src/deep/c.js", ["src"]), "H: โฟลเดอร์ = prefix ได้");
+      // runMachineCheck — ชั้นเครื่อง (ไม่กินโทเคนของ main)
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), "ta-del-"));
+      fs.writeFileSync(path.join(d, "a.js"), "fn parse() {}\n");
+      fs.writeFileSync(path.join(d, "b.js"), "no marker\n");
+      const mc = ra.runMachineCheck(d, ["file:a.js exists", "file:a.js contains:fn parse", "file:b.js contains:zzz", "file:missing.js exists"]);
+      assert(mc.passed.length === 2 && mc.failed.length === 2, "H: เครื่องตรวจผ่าน/ไม่ผ่าน");
+      assert(mc.passed[0] === "file:a.js exists", "H: label ตรงกับ Rust");
+      assert(ra.runMachineCheck(d, ["file:a.js not-contains:XXX"]).passed.length === 1, "H: not-contains ผ่าน");
+      assert(ra.runMachineCheck(d, ["file:missing.js not-contains:XXX"]).failed.length === 1, "H: ไฟล์ไม่มี = ไม่ผ่าน (ตรงกับ Rust)");
+      fs.rmSync(d, { recursive: true, force: true });
+      // buildReport — JSON ที่ main อ่าน
+      const rep = JSON.parse(ra.buildReport("t1", "sum", ["a.js:1"], ["file:a.js exists"], [], "notes"));
+      assert(rep.id === "t1" && rep.status === "ok" && rep.verify.passed.length === 1, "H: report JSON");
+      assert(JSON.parse(ra.buildReport("t1", "s", [], [], ["x"], "n")).status === "failed", "H: report failed");
+      // prompt 2 ชุด
+      assert(/DELEGATION \(main agent\)/.test(ra.DELEGATE_RULES) && /task_verify/.test(ra.DELEGATE_RULES), "H: DELEGATE_RULES ครบ");
+      assert(/SUB-AGENT RULES/.test(ra.SUB_RULES) && /scope/.test(ra.SUB_RULES), "H: SUB_RULES ครบ");
+      assert(ra.SUB_SYSTEM_PROMPT === ra.SYSTEM_PROMPT + ra.SUB_RULES, "H: SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES");
+      // ชุด tool ของ sub-agent
+      const subNames = ra.SUBAGENT_TOOLS.map((t) => t.function.name);
+      assert(subNames.length === 7, "H: sub tools = 7");
+      assert(subNames.includes("file_edit"), "H: sub ได้ file_edit");
+      assert(!subNames.includes("run_command") && !subNames.includes("task_verify") && !subNames.includes("file_write"), "H: sub ไม่ได้ run_command/task_verify/file_write");
+      assert(ra.TOOL_SPECS.some((t) => t.function.name === "task_verify"), "H: main มี task_verify");
+    }
+
     await ra.whenLearned(); // รอ reflector ทุกตัวที่ pending ให้จบ (non-blocking แล้วจะรอถูก)
     console.log("\n" + (results.every(Boolean) ? "ทุกข้อผ่าน ✓" : "มีข้อไม่ผ่าน ✗") + ` (${results.filter(Boolean).length}/${results.length})`);
     process.exit(results.every(Boolean) ? 0 : 1);

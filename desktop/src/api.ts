@@ -35,6 +35,8 @@ export interface AskInput {
   planMode?: boolean;
   /** โหมดสเปก (Kiro): requirements → design → tasks ก่อนลงมือ */
   specMode?: boolean;
+  /** โหมดมอบงานย่อย (รอบ 15) — main แตกงานแล้วให้ sub-agent ทำ */
+  delegate?: boolean;
   approvedPlan?: PlanPayload;
   ws?: string;
   /** session id (ถ้าล็อกอินอยู่ — run จะใช้ key ส่วนตัวของผู้ใช้) */
@@ -55,6 +57,7 @@ export function ask(input: AskInput): Promise<string> {
     mode: input.mode ?? null,
     planMode: input.planMode ?? false,
     specMode: input.specMode ?? false,
+    delegate: input.delegate ?? true,
     approvedPlan: input.approvedPlan ?? null,
     ws: input.ws ?? null,
     sid: input.sid ?? null,

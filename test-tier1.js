@@ -130,7 +130,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // ---- 5) à¸à¸±à¸™à¸šà¸§à¸¡: depth>0 à¹„à¸¡à¹ˆ snapshot ----
   const cBefore = loadCkpts().length;
   checkpointBefore("file_edit", { path: "ticket.txt" }, { depth: 1, runId: "sub", log: () => {} });
-  check("5 depth>0 à¹„à¸¡à¹ˆà¸ªà¸£à¹‰à¸²à¸‡ checkpoint", loadCkpts().length === cBefore);
+  check("5 depth>0 CREATES-CHECKPOINT (round 15, same as Rust) à¹„à¸¡à¹ˆà¸ªà¸£à¹‰à¸²à¸‡ checkpoint", loadCkpts().length === cBefore + 1);
 
   // ---- 5a) diffText à¸¢à¸¸à¸šà¸šà¸¥à¹‡à¸­à¸ same à¸¢à¸²à¸§ ----
   const bigA = Array.from({ length: 20 }, (_, i) => "s" + i).join("\n");

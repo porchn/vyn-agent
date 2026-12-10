@@ -87,9 +87,25 @@ pub fn base_specs() -> Vec<Value> {
         ),
         spec(
             "research_subagent",
-            "Delegate one focused research sub-topic to a clean sub-agent. Use rarely.",
-            json!({ "brief": { "type": "string", "description": "self-contained brief" } }),
+            "Delegate ONE small, self-contained task to a clean sub-agent. Use rarely.",
+            json!({
+                "brief": { "type": "string", "description": "self-contained brief: goal, files, expected output, what NOT to do" },
+                "goal": { "type": "string", "description": "the chat goal this task belongs to" },
+                "scope": { "type": "array", "items": { "type": "string" }, "description": "files the sub-agent may edit" },
+                "accept": { "type": "array", "items": { "type": "string" }, "description": "pass criteria: file:<path> exists | file:<path> contains:<text> | file:<path> not-contains:<text>" }
+            }),
             &["brief"],
+        ),
+        spec(
+            "task_verify",
+            "Close ONE delegated task: pass | fail | escalate. Evidence must be file:line.",
+            json!({
+                "id": { "type": "string", "description": "task id from research_subagent" },
+                "result": { "type": "string", "description": "pass | fail | escalate" },
+                "reason": { "type": "string" },
+                "evidence": { "type": "array", "items": { "type": "string" } }
+            }),
+            &["id", "result"],
         ),
     ]
 }
@@ -207,13 +223,33 @@ pub struct ToolOptions {
 }
 
 /// tool ที่ sub-agent ใช้ไม่ได้ (เหมือน SUBAGENT_EXCLUDE ใน JS)
+/// ⚠️ รอบ #15: เพิ่ม task_verify (main เท่านั้น) · run_command (sub ไม่รันคำสั่ง)
 const SUBAGENT_EXCLUDE: &[&str] = &[
     "research_subagent",
+    "task_verify",
     "memory_save",
     "memory_recall",
     "file_write",
     "js_eval",
+    "run_command",
 ];
+
+/// tool ของ sub-agent แบบมอบงาน (delegation) — รอบ #15
+/// = base + project_read + code (มี file_edit) − SUBAGENT_EXCLUDE
+/// ⚠️ parity: คู่กับ SUBAGENT_TOOLS ใน research-agent.js
+pub fn subagent_specs() -> Vec<Value> {
+    let mut out = base_specs();
+    out.extend(project_read_specs());
+    out.extend(code_specs());
+    out.retain(|t| {
+        let n = t
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        !SUBAGENT_EXCLUDE.contains(&n)
+    });
+    out
+}
 
 /// tool ที่ "ห้ามใช้" ในรอบวางแผน/สเปก (ยังไม่ได้อนุมัติ) — รอบนี้อ่านอย่างเดียว
 /// (เหมือน PLAN_EXCLUDE ใน JS)
@@ -428,7 +464,8 @@ mod tests {
         assert!(!valid_tool_name("1tool"));
     }
 
-    /// รอบ #13: ตัด get_datetime ออก → code 14 tools / research 12 (ตรงกับ test-codemode.js)
+    /// รอบ #13: ตัด get_datetime ออก → code 14 / research 12 · รอบ #15: +task_verify → code 15 / research 13
+    /// (ตรงกับ test-codemode.js)
     #[test]
     fn tool_counts_match_js_after_token_diet() {
         let opts = ToolOptions {
@@ -437,14 +474,65 @@ mod tests {
         };
         let code = get_tools("code", &opts, &[]);
         let research = get_tools("research", &opts, &[]);
-        assert_eq!(code.len(), 14, "code mode");
-        assert_eq!(research.len(), 12, "research mode");
+        assert_eq!(code.len(), 15, "code mode");
+        assert_eq!(research.len(), 13, "research mode");
         assert!(!code
             .iter()
             .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("get_datetime")));
         assert!(!research
             .iter()
             .any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("get_datetime")));
+    }
+
+    /// รอบ #15: sub-agent แบบมอบงานได้ file_edit แต่ไม่ได้ run_command / task_verify
+    #[test]
+    fn delegated_subagent_has_file_edit_but_not_run_command() {
+        let specs = subagent_specs();
+        let names: Vec<&str> = specs
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        assert!(names.contains(&"file_edit"), "{:?}", names);
+        assert!(names.contains(&"file_read"));
+        assert!(!names.contains(&"run_command"), "{:?}", names);
+        assert!(!names.contains(&"file_write"), "{:?}", names);
+        assert!(!names.contains(&"task_verify"), "{:?}", names);
+        assert!(!names.contains(&"research_subagent"), "{:?}", names);
+        assert_eq!(names.len(), 7, "{:?}", names);
+    }
+
+    /// รอบ #15: task_verify มีเฉพาะ main เท่านั้น
+    #[test]
+    fn task_verify_only_for_main() {
+        let opts = ToolOptions {
+            trusted: true,
+            ..Default::default()
+        };
+        let main_specs = get_tools("code", &opts, &[]);
+        let main_names: Vec<&str> = main_specs
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        let sub_specs = subagent_specs();
+        let sub_names: Vec<&str> = sub_specs
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
+            .collect();
+        assert!(main_names.contains(&"task_verify"));
+        assert!(!sub_names.contains(&"task_verify"));
+    }
+
+    /// รอบ #15: research_subagent รับ goal/scope/accept
+    #[test]
+    fn research_subagent_accepts_scope_and_accept() {
+        let spec = base_specs()
+            .into_iter()
+            .find(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("research_subagent"))
+            .expect("research_subagent spec");
+        let props = spec.pointer("/function/parameters/properties").unwrap();
+        assert!(props.get("goal").is_some());
+        assert!(props.get("scope").is_some());
+        assert!(props.get("accept").is_some());
     }
 
     #[test]

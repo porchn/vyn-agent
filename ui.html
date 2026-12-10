@@ -905,6 +905,18 @@ specBtn.onclick = () => {
   specBtn.textContent = specOn ? "📐 สเปก: เปิด" : "📐 สเปก: ปิด";
 };
 
+/* ================= รอบ #15: 🧩 มอบงานย่อย (main แตกงาน → sub ทำ → main ตรวจ) ================= */
+let delegateOn = true;
+const delegateBtn = document.createElement("button");
+delegateBtn.type = "button";
+delegateBtn.className = "ctl pb-badge";
+delegateBtn.title = "โหมดมอบงานย่อย: main แตกงานเป็นชิ้นเล็กที่ตรวจได้ → ให้ sub-agent ทำ → main ตรวจผ่านแล้วค่อยรวม";
+delegateBtn.textContent = "🧩 มอบงาน: เปิด";
+delegateBtn.onclick = () => {
+  delegateOn = !delegateOn;
+  delegateBtn.textContent = delegateOn ? "🧩 มอบงาน: เปิด" : "🧩 มอบงาน: ปิด";
+};
+
 const ctxBadge = document.createElement("span");
 ctxBadge.className = "ctl pb-badge";
 ctxBadge.textContent = "⛁ —";
@@ -1019,7 +1031,7 @@ async function refreshCk() {
 refreshCk();
 
 evBadge.after(ctxBadge, agBadge, ckBadge);
-$("planSlot").append(planBtn, specBtn);
+$("planSlot").append(planBtn, specBtn, delegateBtn);
 
 /* ================= Project Workspace ================= */
 const projectView = $("projectView");
@@ -1643,6 +1655,8 @@ async function run(ov = {}) {
     planMode: planOn && !ov.approvedPlan ? true : undefined,
     // §5 spec mode (Kiro): requirements → design → tasks ก่อนลงมือ
     specMode: specOn && !ov.approvedPlan ? true : undefined,
+    // รอบ #15: โหมดมอบงานย่อย (main แตกงาน → sub-agent ทำ → main ตรวจ)
+    delegate: delegateOn,
     approvedPlan: ov.approvedPlan || undefined,
     // v16: พื้นที่ทำงานที่เลือก (agent จะใช้ root นั้นในการอ่าน/แก้ไฟล์ + run คำสั่ง)
     ws: s.workspaceId || curWs || undefined,

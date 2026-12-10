@@ -150,5 +150,25 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 **เหลือใน idea bank:** benchmark 20 งานจริง · SQLite hybrid DB · multi-user auth เต็มรูปแบบ · CI + code signing · ติดตั้ง Docker sandbox ให้ `run_command` ใช้ได้จริง
 
 ---
+
+## 13. 🧩 มอบงานย่อย — main แตกงาน → sub ทำ → main ตรวจ (รอบ 15 เฟส 1) — ✅ (2026-12-08)
+- [x] 📐 สเปก v2 + แผน: `docs/superpowers/specs/2026-12-08-main-sub-delegation-design.md` · `docs/superpowers/plans/2026-12-08-main-sub-delegation.md`
+- [x] 🧪 วัดก่อนแก้: fixture 3 งาน (F1 แก้บั๊ก · F2 เพิ่มฟีเจอร์ · F3 หาไฟล์) + `desktop/tools/verify-round15.mjs` (CDP) → **baseline ผ่าน 14/14** (F1 15,511 in / F2 26,444 in / F3 4,457 in · รวม ~46.4k tok)
+- [x] 🧱 โมดูลใหม่ `agent/delegate.rs`: `parse_accept` · `check_scope` · `run_machine_check` · `SubTask` (cap scope 5 / accept 4) · `Delegated` + `VerifyStatus` · `build_report` (8 เทสต์)
+- [x] 🧠 prompt 2 ชุด (`DELEGATE_RULES` · `SUB_RULES`) + system prompt คู่งานของ sub (วัดจริง: ลด token 62% · จบใน 3 step)
+- [x] 🛠 tool spec: `research_subagent` รับ `goal/brief/scope/accept` + `task_verify` ใหม่ · **sub ได้ `file_edit`** (แต่ไม่ได้ `run_command`/`file_write`) → code 15 / research 13 / sub 7 tools
+- [x] 🔒 scope enforcement: `ToolCtx.scope` → `file_edit` นอก scope = error ("scope violation: … is outside the delegated scope")
+- [x] ⚙️ dispatch ฝั่ง Rust (ที่ยังไม่มีมาก่อน — `run_subagent` เคยไม่มีที่ไหนเรียก) → ชั้นเครื่องตรวจก่อน → `task_verify` → **gate**: ยังมีงานค้าง main จบรอบไม่ได้
+- [x] 🔀 parity ฝั่ง JS (`research-agent.js` + `server.js` + `ui.html` + React) — prompt ตรงทุกตัวอักษร, ข้อความ log/ข้อความ error ตรงกัน
+- [x] 🧪 เทส: cargo **175** · JS 13 ชุด (เพิ่มเคส delegation ใน test-tools/test-mock) · `tsc --noEmit` exit 0 · parity +55 จุด
+- [x] 🔘 สวิตช์ 🧩 "มอบงาน" (React + ui.html) · `AGENT_NO_DELEGATION=1` ปิดบังคับ
+- [x] 🔬 โปรบกลไกบนแอปจริง (`desktop/tools/probe-delegate.mjs`): โมเดลเรียก `research_subagent` พร้อม goal/scope/accept ถูกต้อง → sub spawn ได้ (context สะอาด · log ติดป้าย `[sub d1]`) → **ชั้นเครื่องตรวจทำงานจริง** (`⚠️ verify ไม่ผ่าน (เครื่องตรวจ) → main ต้องตรวจเอง`)
+- [x] ⚠️ **ข้อจำกัดที่เจอ:** sub-agent **สร้างไฟล์ใหม่ไม่ได้** (`file_edit` ต้องมีไฟล์อยู่แล้ว · `file_write` ถูกตัดจากชุด tool ของ sub) → งานที่ต้อง "สร้างไฟล์" ต้องทำเอง (เฟส 2 ต้องแก้)
+- [x] 📉 คุณภาพไม่ตก (วัดจริง): baseline 3/3 → after **3/3 ✅** (token +10% = กฎ delegation ที่ inject) · 0 scope violation · งานเล็ก 3 งานแรกโมเดลเลือก "ทำเอง" ตามกฎ (ไม่มอบงานที่ไม่จำเป็น)
+- [x] 🧹 คืนสถานะผู้ใช้หลังเทสต์ (`desktop/tools/restore-user-state.mjs`): ลบแชท/workspace ที่สคริปต์สร้าง + คืนค่า settings เดิม
+
+**เฟส 2 (รออนุมัติ):** มอบงานขนานจริง · auto-revert เมื่อไม่ผ่าน (ใช้ checkpoint ที่บันทึกไว้) · `delegate_tasks` เต็มรูปแบบ · retry cap 2 · โมเดลคู่งานแยกเป็น dropdown · เกณฑ์วัดคุณภาพ F1–F3 เป็นเกณฑ์ CI
+
+---
 **ลำดับทำที่แนะนำ:** ~~วงจร 1 MVP → เทส mock → ให้ user ทดสอบจริง → วงจร 2 → Code Mode → วงจร 3~~ **ครบทั้ง 3 วงจรแล้ว (v14)** — วงจรต่อไป:
 **กติกากลาง:** ทุก feature ใหม่ต้องตอบได้ว่า "ช่วยโมเดลธรรมดาเก่งขึ้นได้อย่างไร และกิน token เพิ่มเท่าไหร่"

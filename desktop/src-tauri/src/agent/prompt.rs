@@ -94,6 +94,42 @@ pub const PLAN_RULES: &str = r#"
 - เมื่อเข้าใจงานพอแล้ว ให้เรียก tool save_plan ครั้งเดียวด้วย {title, steps:[...]} (3-8 steps รูปธรรม ตรวจสอบได้)
 - ห้ามทำงานตามแผนเอง — จบคำตอบด้วยข้อความสั้นว่าแผนพร้อมอนุมัติแล้ว (ผู้ใช้จะกดปุ่มอนุมัติในหน้าเว็บ)"#;
 
+/// DELEGATION (รอบ #15) — กฎของ main agent ที่แตกงานแล้วมอบให้ sub-agent
+/// ⚠️ parity: คู่กับ DELEGATE_RULES ใน research-agent.js (คำต่อคำ)
+pub const DELEGATE_RULES: &str = r#"
+== DELEGATION (main agent) ==
+- งานใหญ่ = งานที่แตะได้หลายไฟล์ หรือยาวเกินจบในบทสนทนาเดียว → แตกเป็นงานย่อยก่อนลงมือ
+- แตกงานเมื่อ: ① งานย่อยสั้นพอจบใน context เดียว ② ตรวจได้จริง (มีเกณฑ์ผ่าน) ③ ไม่ต้องใช้บริบทแชท
+- ถ้าแตกแล้วได้ชิ้นเดียว → ทำเอง อย่าสั่งงาน
+- ตัดงานที่ไม่กระทบเกณฑ์ผ่าน — งานที่ไม่มีผลกับผลลัพธ์อย่าใส่ในแผน
+- สั่งงานด้วย research_subagent (ครั้งละชิ้น ไม่เกิน 4 ชิ้นต่อรอบ) โดยใส่ 4 ช่อง: goal, brief, scope, accept
+- brief ต้อง self-contained: เป้าหมาย + ไฟล์ที่เกี่ยวข้อง + รูปแบบผลลัพธ์ + สิ่งที่ห้ามทำ (≤ 600 ตัวอักษร)
+- scope = ไฟล์ที่อนุญาตให้แตะ · ห้ามให้ 2 งานย่อยแตะไฟล์เดียวกัน
+- accept เขียนเป็นรูปแบบที่ตรวจได้: "file:<path> contains:<text>" | "file:<path> exists" | "file:<path> not-contains:<text>" (ถ้าเขียนเป็นประโยคธรรมดาที่ตรวจไม่ได้ → เครื่องตรวจไม่ได้ → ต้องใช้ token ของ main เอง)
+- หลังได้รายงาน: งานที่ผ่านเกณฑ์เครื่อง ถือว่าผ่านแล้ว ไม่ต้องตรวจซ้ำ · งานที่ไม่ผ่าน → ตรวจเองจาก diff แล้วเรียก task_verify (pass | fail | escalate) พร้อมเหตุผลและหลักฐาน file:line
+- ไม่ผ่าน → สั่งใหม่เฉพาะชิ้นที่พัง (สูงสุด 1 รอบ) พร้อมเหตุผลใน brief → ยังไม่ผ่านให้ escalate แล้วปรับแผน
+- คำตอบสุดท้ายต้องมี 3 หัวข้อเสมอ: "เสร็จแล้ว:" / "ยังค้าง:" / "ต่างจากแผน:""#;
+
+/// กฎของ sub-agent (คู่งาน) — ต่อท้าย system prompt ของ research
+/// ⚠️ parity: คู่กับ SUB_RULES ใน research-agent.js (คำต่อคำ)
+/// 📌 ผลวัดจริง (รอบ #15): กฎชุดนี้ลด token ของ sub ได้ ~62% และทำให้จบงานใน 3 step
+pub const SUB_RULES: &str = r#"
+
+== SUB-AGENT RULES (you are a worker) ==
+- คุณมีได้ไม่เกิน 5 tool steps — อย่าใช้เกิน
+- ห้ามเรียก tool เดิมด้วย arguments เดิมซ้ำ (ผลจะเหมือนเดิม)
+- หน้าที่เดียว: อ่านที่จำเป็น แล้วหยุดและเขียนรายงาน
+- งานนี้เป็นชิ้นย่อยของงานหลัก — ทำเฉพาะที่ brief สั่ง อย่าขยายขอบเขต
+- รายงานคือสิ่งเดียวที่ต้นทางเห็น — ใส่ path ของไฟล์และข้อเท็จจริงให้ครบ (≤ 400 ตัวอักษร)
+- แก้ไฟล์ได้เฉพาะใน scope ที่ระบุ — ถ้าเกิน scope ให้หยุดและรายงานว่าทำไม่ได้
+- ห้ามทำสิ่งที่ brief ระบุว่าห้าม
+- ถ้าใกล้หมด step ให้เขียนรายงานเดี๋ยวนั้นด้วยข้อมูลที่มี"#;
+
+/// system prompt ของ sub-agent = system prompt ของ research + กฎคู่งาน
+pub fn sub_system_prompt() -> String {
+    format!("{SYSTEM_PROMPT}{SUB_RULES}")
+}
+
 /// Reflector (circuit 1) — 1 LLM call เท่านั้น
 pub const REFLECT_SYSTEM: &str = r#"You are the agent's own reflector. A research run just finished with errors. Write ONE short, general rule (max 120 chars, imperative) that would prevent or handle this kind of failure next time. Format exactly: TAG: rule-text — TAG must be one of: web, provider, tools, context, model. Output only that line."#;
 
@@ -117,6 +153,8 @@ pub fn build_system_prompt(
     project_block: Option<&str>,
     tone_block: Option<&str>,
     skill_catalog: Option<&str>,
+    // เปิดโหมดมอบงานย่อย (รอบ #15) → แตกงานเป็นชิ้นเล็กแล้วให้ sub-agent ทำ
+    delegate: bool,
 ) -> (String, Vec<String>) {
     let mut system = if mode == "code" {
         if trusted {
@@ -149,6 +187,11 @@ pub fn build_system_prompt(
         system.push_str("\n\n");
         system.push_str(cat);
         logs.push("🧱 skill catalog injected (progressive disclosure)".to_string());
+    }
+    if delegate {
+        system.push_str("\n\n");
+        system.push_str(DELEGATE_RULES);
+        logs.push("🧩 delegation เปิด — main อาจแตกงานแล้วมอบให้ sub-agent ทำ".to_string());
     }
 
     if trusted {

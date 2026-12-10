@@ -139,6 +139,7 @@ global.fetch = async (url, opts = {}) => {
     }
     let script = null;
     if (/sandbox probe/i.test(lastUser)) script = SANDBOX_SCRIPT;
+    else if (/task_verify/.test(lastUser)) script = MAIN_SCRIPT; // round 15: gate asks main to verify delegated tasks
     else if (/Summarize WebGPU support on Chrome and Firefox/.test(lastUser)) script = MAIN_SCRIPT;
     else if (/Research WebGPU support in Chrome/.test(lastUser)) script = CHROME_SCRIPT;
     else if (/Research WebGPU support in Firefox/.test(lastUser)) script = FIREFOX_SCRIPT;
@@ -175,7 +176,7 @@ function check(name, ok, detail) {
   // -----------------------------------------------------------------
   console.error("--- TEST A: orchestrator + sub-agents ---");
   const answer = await agentLoop("Summarize WebGPU support on Chrome and Firefox", {
-    depth: 0, noBanner: true,
+    depth: 0, noBanner: true, delegate: true,
   });
   check("A1 final answer à¸¡à¸µà¸ªà¸£à¸¸à¸›", /WebGPU Support Summary/.test(answer || ""), (answer || "").slice(0, 40));
   const briefs = llmRequests
@@ -184,6 +185,9 @@ function check(name, ok, detail) {
   check("A2 sub-agent à¸–à¸¹à¸ spawn à¸—à¸±à¹‰à¸‡ 2 à¹€à¸£à¸·à¹ˆà¸­à¸‡",
     briefs.some((b) => /Chrome/.test(b)) && briefs.some((b) => /Firefox/.test(b)),
     briefs.map((b) => b.replace(/Research WebGPU support in /, "")).join(" / "));
+  // round 15: gate forces main to verify delegated tasks before the round ends
+  const gateReqs = llmRequests.filter((b) => (b.messages || []).some((m) => m.role === "user" && /task_verify/.test(String(m.content || ""))));
+  check("A3 gate forces main to verify delegated tasks", gateReqs.length >= 1, "gate hits=" + gateReqs.length);
 
   // -----------------------------------------------------------------
   console.error("\n--- TEST B: tool error â†’ à¸«à¹ˆà¸­à¸à¸¥à¸±à¸šà¹€à¸‚à¹‰à¸² context â†’ à¹‚à¸¡à¹€à¸”à¸¥à¹à¸à¹‰à¹€à¸­à¸‡ ---");
