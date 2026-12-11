@@ -292,7 +292,7 @@ for (const [name, lit] of [
   else fail("tool spec: " + name, "rust=" + inR + " js=" + inJ);
 }
 
-// (ค) จำนวน tool ต้องตรงกัน: code 15 / research 13 / sub 7
+// (ค) จำนวน tool ต้องตรงกัน: code 15 / research 13 / sub 8 (รอบ #16: sub ได้ file_write เพิ่ม)
 const rustCounts = {
   code: num(/assert_eq!\(code\.len\(\), (\d+)/, rustTools),
   research: num(/assert_eq!\(research\.len\(\), (\d+)/, rustTools),
@@ -318,12 +318,12 @@ if (jsCounts) {
     if (rustCounts[k] === jsCounts[k]) ok("tool count: " + k + " = " + rustCounts[k]);
     else fail("tool count: " + k, "rust=" + rustCounts[k] + " js=" + jsCounts[k]);
   }
-  // (ง) ชุด tool ของ sub-agent: มี file_edit · ไม่มี run_command/task_verify/file_write
+  // (ง) ชุด tool ของ sub-agent: มี file_edit + file_write · ไม่มี run_command/task_verify
   const want = [
     ["file_edit", true],
+    ["file_write", true],
     ["run_command", false],
     ["task_verify", false],
-    ["file_write", false],
     ["memory_save", false],
     ["js_eval", false],
   ];
@@ -343,11 +343,28 @@ if (rustEx.length && rustEx.join(",") === jsEx.join(",")) ok("SUBAGENT_EXCLUDE �
 else fail("SUBAGENT_EXCLUDE ตรงกัน", "rust=" + rustEx.join(",") + " js=" + jsEx.join(","));
 for (const [name, lit] of [
   ["rust: sub ได้ file_edit", 'assert!(names.contains(&"file_edit")'],
+  ["rust: sub ได้ file_write", 'assert!(names.contains(&"file_write")'],
   ["rust: sub ไม่ได้ run_command", 'assert!(!names.contains(&"run_command")'],
   ["rust: sub ไม่ได้ task_verify", 'assert!(!names.contains(&"task_verify")'],
 ]) {
   if (rustTools.includes(lit)) ok(name);
   else fail(name, "ไม่พบ '" + lit + "'");
+}
+
+// (ง3) รอบ #16: file_write เขียนได้เฉพาะใน scope ของ sub-agent (สร้างไฟล์ใหม่ได้)
+const rustCkpt = read("desktop\\src-tauri\\src\\agent\\checkpoint.rs");
+for (const [name, lit] of [
+  ["file_write: description ใหม่", "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope."],
+  ["file_write: path description ใหม่", "path inside reports/ (main agent) or inside the delegated scope (sub-agent)"],
+  ["file_write: บังคับ scope", "รอบ #16: sub-agent เขียนได้เฉพาะใน scope ที่ main อนุญาต"],
+  ["file_write: ข้อความ scope violation", "scope violation: "],
+  ["file_write: ข้อความ reports/ ของ main", "Writes are only allowed inside reports/ (e.g. reports/my-report.md)"],
+  ["file_write: ไฟล์ใหม่ = created", "created"],
+]) {
+  const inR = (rustExec + rustTools + rustCkpt).includes(lit);
+  const inJ = jsAgent.includes(lit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
 }
 
 // (จ) ค่าคงที่ของ delegation ต้องตรงกัน

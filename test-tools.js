@@ -187,12 +187,16 @@ const assert = (c, msg) => { results.push(c); console.log((c ? "✅" : "❌") + 
       assert(/DELEGATION \(main agent\)/.test(ra.DELEGATE_RULES) && /task_verify/.test(ra.DELEGATE_RULES), "H: DELEGATE_RULES ครบ");
       assert(/SUB-AGENT RULES/.test(ra.SUB_RULES) && /scope/.test(ra.SUB_RULES), "H: SUB_RULES ครบ");
       assert(ra.SUB_SYSTEM_PROMPT === ra.SYSTEM_PROMPT + ra.SUB_RULES, "H: SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES");
-      // ชุด tool ของ sub-agent
+      // ชุด tool ของ sub-agent (รอบ #16: ได้ file_write เพิ่ม → 8 ตัว)
       const subNames = ra.SUBAGENT_TOOLS.map((t) => t.function.name);
-      assert(subNames.length === 7, "H: sub tools = 7");
+      assert(subNames.length === 8, "H: sub tools = 8");
       assert(subNames.includes("file_edit"), "H: sub ได้ file_edit");
-      assert(!subNames.includes("run_command") && !subNames.includes("task_verify") && !subNames.includes("file_write"), "H: sub ไม่ได้ run_command/task_verify/file_write");
+      assert(subNames.includes("file_write"), "H: sub ได้ file_write (เขียนไฟล์ใหม่ใน scope ได้)");
+      assert(!subNames.includes("run_command") && !subNames.includes("task_verify"), "H: sub ไม่ได้ run_command/task_verify");
       assert(ra.TOOL_SPECS.some((t) => t.function.name === "task_verify"), "H: main มี task_verify");
+      // รอบ #16: prompt บอกว่า sub สร้างไฟล์ใหม่ใน scope ได้
+      assert(/ไฟล์ใหม่/.test(ra.SUB_RULES) && /file_write/.test(ra.SUB_RULES), "H: SUB_RULES บอกว่าสร้างไฟล์ใหม่ได้");
+      assert(/รวมถึงไฟล์ใหม่/.test(ra.DELEGATE_RULES), "H: DELEGATE_RULES บอกว่า scope รวมไฟล์ใหม่");
     }
 
     await ra.whenLearned(); // รอ reflector ทุกตัวที่ pending ให้จบ (non-blocking แล้วจะรอถูก)

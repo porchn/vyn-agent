@@ -114,11 +114,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "file_write",
-      description: "Write a text file into the project's reports/ folder.",
+      description: "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope.",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "path inside reports/" },
+          path: { type: "string", description: "path inside reports/ (main agent) or inside the delegated scope (sub-agent)" },
           content: { type: "string" },
         },
         required: ["path", "content"],
@@ -430,13 +430,14 @@ Three loops to keep alive:
 2. Need → tool: when no tool fits the job and the need will recur, build it once with tool_create instead of improvising every time.
 3. Task → reusable: when you found a way that WORKS for a task type, save the key steps via memory_save so the next run starts closer to done. Only save genuinely reusable patterns, not one-off trivia.
 Stay frugal with tokens — the compounding loop is only net-positive because each run spends less than the one before.`;
-// Sub-agent ได้เฉพาะ tool ข้อมูลอ่านอย่างเดียว — ห้ามแตะไฟล์/memory/สร้างงานซ้อน
+// Sub-agent ได้ tool ข้อมูลอ่านอย่างเดียว — ห้ามแตะไฟล์/memory/สร้างงานซ้อน
 // ⚠️ parity: คู่กับ SUBAGENT_EXCLUDE ใน Rust (tools.rs) — รอบ #15 เพิ่ม task_verify + run_command
-const SUBAGENT_EXCLUDE = new Set(["research_subagent", "task_verify", "memory_save", "memory_recall", "file_write", "js_eval", "run_command"]);
+// ⚠️ รอบ #16: เอา file_write ออก — sub เขียนไฟล์ใหม่ได้ (บังคับให้อยู่ใน scope)
+const SUBAGENT_EXCLUDE = new Set(["research_subagent", "task_verify", "memory_save", "memory_recall", "js_eval", "run_command"]);
 // โหมดวางแผน/สเปก (ยังไม่อนุมัติ) = รอบอ่านอย่างเดียว — ห้ามแก้ไฟล์/รันคำสั่ง/สร้าง tool
 // ⚠️ parity: คู่กับ PLAN_EXCLUDE ใน Rust (tools.rs)
 const PLAN_EXCLUDE = ["file_write", "file_edit", "run_command", "tool_create"];
-// รอบ #15 — sub-agent แบบมอบงาน = base + project_read + code (มี file_edit) − SUBAGENT_EXCLUDE = 7 tools
+// รอบ #15 — sub-agent แบบมอบงาน = base + project_read + code (มี file_edit + file_write) − SUBAGENT_EXCLUDE = 8 tools
 // ⚠️ parity: คู่กับ subagent_specs() ใน Rust
 const SUBAGENT_TOOLS = [...TOOL_SPECS, ...PROJECT_READ_TOOLS, ...CODE_TOOLS].filter((t) => !SUBAGENT_EXCLUDE.has(t.function.name));
 const MAX_SUBAGENT_DEPTH = 1;
@@ -464,7 +465,7 @@ const DELEGATE_RULES = `
 - ตัดงานที่ไม่กระทบเกณฑ์ผ่าน — งานที่ไม่มีผลกับผลลัพธ์อย่าใส่ในแผน
 - สั่งงานด้วย research_subagent (ครั้งละชิ้น ไม่เกิน 4 ชิ้นต่อรอบ) โดยใส่ 4 ช่อง: goal, brief, scope, accept
 - brief ต้อง self-contained: เป้าหมาย + ไฟล์ที่เกี่ยวข้อง + รูปแบบผลลัพธ์ + สิ่งที่ห้ามทำ (≤ 600 ตัวอักษร)
-- scope = ไฟล์ที่อนุญาตให้แตะ · ห้ามให้ 2 งานย่อยแตะไฟล์เดียวกัน
+- scope = ไฟล์ที่อนุญาตให้แตะ (รวมถึงไฟล์ใหม่ที่ต้องสร้าง) · ห้ามให้ 2 งานย่อยแตะไฟล์เดียวกัน
 - accept เขียนเป็นรูปแบบที่ตรวจได้: "file:<path> contains:<text>" | "file:<path> exists" | "file:<path> not-contains:<text>" (ถ้าเขียนเป็นประโยคธรรมดาที่ตรวจไม่ได้ → เครื่องตรวจไม่ได้ → ต้องใช้ token ของ main เอง)
 - หลังได้รายงาน: งานที่ผ่านเกณฑ์เครื่อง ถือว่าผ่านแล้ว ไม่ต้องตรวจซ้ำ · งานที่ไม่ผ่าน → ตรวจเองจาก diff แล้วเรียก task_verify (pass | fail | escalate) พร้อมเหตุผลและหลักฐาน file:line
 - ไม่ผ่าน → สั่งใหม่เฉพาะชิ้นที่พัง (สูงสุด 1 รอบ) พร้อมเหตุผลใน brief → ยังไม่ผ่านให้ escalate แล้วปรับแผน
@@ -480,7 +481,7 @@ const SUB_RULES = `
 - หน้าที่เดียว: อ่านที่จำเป็น แล้วหยุดและเขียนรายงาน
 - งานนี้เป็นชิ้นย่อยของงานหลัก — ทำเฉพาะที่ brief สั่ง อย่าขยายขอบเขต
 - รายงานคือสิ่งเดียวที่ต้นทางเห็น — ใส่ path ของไฟล์และข้อเท็จจริงให้ครบ (≤ 400 ตัวอักษร)
-- แก้ไฟล์ได้เฉพาะใน scope ที่ระบุ — ถ้าเกิน scope ให้หยุดและรายงานว่าทำไม่ได้
+- แก้หรือสร้างไฟล์ได้เฉพาะใน scope ที่ระบุ (ไฟล์ใหม่ใช้ file_write) — ถ้าเกิน scope ให้หยุดและรายงานว่าทำไม่ได้
 - ห้ามทำสิ่งที่ brief ระบุว่าห้าม
 - ถ้าใกล้หมด step ให้เขียนรายงานเดี๋ยวนั้นด้วยข้อมูลที่มี`;
 
@@ -747,12 +748,21 @@ function toolFileRead({ path: rel, offset, limit }, ctx) {
 function toolFileWrite({ path: rel, content }, ctx) {
   const R = rootOf(ctx);
   const abs = safeProjectPath(rel, R);
-  const reportsDir = path.join(R, "reports");
-  if (!abs.startsWith(reportsDir + path.sep)) {
-    throw new Error("Writes are only allowed inside reports/ (e.g. reports/my-report.md)");
+  const scope = ctx?.scope;
+  // รอบ #16: sub-agent เขียนได้เฉพาะใน scope ที่ main อนุญาต (รวมไฟล์ที่ยังไม่มี)
+  // main agent (ไม่มี scope) เขียนได้แค่ใน reports/ เหมือนเดิม
+  if (scope) {
+    if (!checkScope(rel, scope)) {
+      throw new Error(`scope violation: ${rel} is outside the delegated scope (${scope.join(", ")})`);
+    }
+  } else {
+    const reportsDir = path.join(R, "reports");
+    if (!abs.startsWith(reportsDir + path.sep)) {
+      throw new Error("Writes are only allowed inside reports/ (e.g. reports/my-report.md)");
+    }
   }
   if (!TEXT_EXT.test(abs)) throw new Error("Only text file extensions are allowed (md/txt/json/csv/js/ts/jsx/html/css/py/sh/bat/ps1/yml)");
-  fs.mkdirSync(reportsDir, { recursive: true });
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
   const c = String(content ?? "");
   fs.writeFileSync(abs, c, "utf8");
   return `Saved ${c.length} chars to ${path.relative(R, abs).replace(/\\/g, "/")} (${path.basename(abs)})`;
@@ -1561,7 +1571,13 @@ function saveCkpts(list) {
   fs.mkdirSync(path.dirname(CKPT_FILE), { recursive: true });
   fs.writeFileSync(CKPT_FILE, JSON.stringify(list, null, 2));
 }
-function addBackup(abs, rec) {
+function addBackup(abs, rec, createdOk) {
+  const rel = path.relative(rec.root, abs).replace(/\\/g, "/");
+  // รอบ #16: ไฟล์ยังไม่มีอยู่ (จะถูกสร้างใหม่) → บันทึกเป็น created (diff = บรรทัดที่เพิ่ม, revert = ลบไฟล์)
+  if (!fs.existsSync(abs)) {
+    if (createdOk) rec.files.push({ rel, backup: "", created: true });
+    return;
+  }
   try {
     const buf = fs.readFileSync(abs);
     if (buf.length > 300000) return; // กันไฟล์ใหญ่ผิดปกติเต็มดิสก์
@@ -1569,13 +1585,13 @@ function addBackup(abs, rec) {
     fs.mkdirSync(dir, { recursive: true });
     const bk = path.join(dir, "f" + rec.files.length + ".bak");
     fs.writeFileSync(bk, buf);
-    rec.files.push({ rel: path.relative(rec.root, abs).replace(/\\/g, "/"), backup: bk });
+    rec.files.push({ rel, backup: bk, created: false });
   } catch { /* snapshot ต้องไม่มีสิทธิ์ทำ run พัง */ }
 }
 // snapshot ไฟล์เดียว (ก่อน file_edit/file_write)
-function snapshotOne(abs, kind, ctx) {
+function snapshotOne(abs, kind, ctx, createdOk) {
   const rec = { id: "ck-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), runId: ctx.runId, kind, files: [], root: rootOf(ctx) };
-  addBackup(abs, rec);
+  addBackup(abs, rec, createdOk);
   return rec.files.length ? rec : null;
 }
 // snapshot ทั้งโปรเจ็กต์ (ก่อน run_command — ไม่รู้ล่วงหน้าว่าคำสั่งจะแก้อะไร)
@@ -1593,7 +1609,7 @@ function snapshotProject(ctx) {
         try { st = fs.lstatSync(abs); } catch { continue; }
         if (st.isSymbolicLink()) continue;
         if (st.isDirectory()) { walk(abs); continue; }
-        if (TEXT_EXT.test(abs) && st.size <= 300000) addBackup(abs, rec);
+        if (TEXT_EXT.test(abs) && st.size <= 300000) addBackup(abs, rec, false);
       }
     };
     walk(R);
@@ -1607,7 +1623,8 @@ function checkpointBefore(name, args, ctx) {
     if (process.env.AGENT_NO_CHECKPOINTS === "1") return;
     let rec = null;
     if ((name === "file_edit" || name === "file_write") && args && args.path)
-      rec = snapshotOne(safeProjectPath(String(args.path), rootOf(ctx)), "file", ctx);
+      // รอบ #16: file_write ที่ไฟล์ยังไม่มี = ไฟล์ที่จะถูกสร้างใหม่ → เก็บหลักฐานไว้ด้วย
+      rec = snapshotOne(safeProjectPath(String(args.path), rootOf(ctx)), "file", ctx, name === "file_write");
     else if (name === "run_command") rec = snapshotProject(ctx);
     if (!rec) return;
     const list = loadCkpts();
@@ -1671,10 +1688,15 @@ function restoreCheckpoint(id) {
   if (!rec) throw new Error("checkpoint not found: " + id);
   const R = rec.root || PROJECT_ROOT;
   const restored = [];
-  for (const { rel, backup } of rec.files) {
-    if (!fs.existsSync(backup)) continue;
+  for (const { rel, backup, created } of rec.files) {
     const abs = path.resolve(R, rel);
     if (!abs.startsWith(R + path.sep)) continue; // กัน path escape
+    // รอบ #16: ไฟล์ที่ถูกสร้างใหม่ (ไม่มีไฟล์สำรอง) → ย้อนกลับ = ลบไฟล์ทิ้ง
+    if (created) {
+      try { fs.rmSync(abs, { force: true }); restored.push(rel); } catch { }
+      continue;
+    }
+    if (!fs.existsSync(backup)) continue;
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.copyFileSync(backup, abs);
     restored.push(rel);

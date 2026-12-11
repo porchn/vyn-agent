@@ -133,6 +133,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("5 depth>0 CREATES-CHECKPOINT (round 15, same as Rust) à¹„à¸¡à¹ˆà¸ªà¸£à¹‰à¸²à¸‡ checkpoint", loadCkpts().length === cBefore + 1);
 
   // ---- 5a) diffText à¸¢à¸¸à¸šà¸šà¸¥à¹‡à¸­à¸ same à¸¢à¸²à¸§ ----
+  // ---- 5b) round 16: file_write of a NEW file -> checkpoint marks it created (restore = delete) ----
+  const cBefore2 = loadCkpts().length;
+  checkpointBefore("file_write", { path: "brand-new.txt" }, { depth: 1, runId: "sub", log: () => {} });
+  const createdRec = loadCkpts()[0];
+  check("5b round16 file_write new file -> created=true", loadCkpts().length === cBefore2 + 1 && createdRec.files[0].created === true, JSON.stringify(createdRec.files[0]));
+  fs.writeFileSync(path.join(proj, "brand-new.txt"), "hello\n", "utf8");
+  const diffNew = diffCheckpoint(createdRec.id);
+  check("5c round16 diff of created file shows added lines", diffNew[0].diff.some((l) => l.t === "add" && l.text.includes("hello")));
+  restoreCheckpoint(createdRec.id);
+  check("5d round16 restore of created file deletes it", !fs.existsSync(path.join(proj, "brand-new.txt")));
+
   const bigA = Array.from({ length: 20 }, (_, i) => "s" + i).join("\n");
   const bigB = "s0\ns1\nCHANGED\n" + Array.from({ length: 16 }, (_, i) => "s" + (3 + i)).join("\n");
   const d = diffText(bigA, bigB);

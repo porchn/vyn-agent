@@ -1,11 +1,18 @@
-// คืนสถานะผู้ใช้หลังรันเทสต์รอบ 15 — ลบแชท/workspace ที่สคริปต์สร้าง + คืนค่า settings
-// ใช้: node tools/restore-user-state.mjs [--port 9446]
+// คืนสถานะผู้ใช้หลังรันเทสต์ — ลบแชท/workspace ที่สคริปต์สร้าง + คืนค่า settings
+// ใช้: node tools/restore-user-state.mjs [--port 9446] [--model <id>]
+// หมายเหตุ: ถ้า probe ล้ม (crash) แชททดสอบอาจค้างใน workspace ที่ถูกลบแล้ว → "แชทกำพร้า" (orphan)
+//         → สคริปต์นี้ลบทิ้งให้ด้วย (เฉพาะแชทที่ workspaceId ไม่มีในรายการ workspace)
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 const argv = process.argv.slice(2);
 let port = 9446;
-for (let i = 0; i < argv.length; i++) if (argv[i] === "--port") port = Number(argv[i + 1]);
+let model = "nvidia/nemotron-3.5-lightning:free";
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === "--port") port = Number(argv[i + 1]);
+  if (argv[i] === "--model") model = String(argv[i + 1]);
+}
 
 const ROOT = "D:\\Github\\thai-agentic";
 const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
@@ -84,30 +91,56 @@ for (let i = 0; i < 60; i++) {
 }
 await sleep(3000);
 
-// ลบแชทที่ผูกกับ workspace ทดสอบของรอบ 15 (ชื่อโฟลเดอร์มี r15-/r15-probe-)
+// ลบแชท/workspace ที่สคริปต์ทดสอบสร้าง
+//  - workspace ที่ยังอยู่และ path มี r15-/r16-/thai-agentic-r1x  (เผื่อ probe ล้มก่อนลบ)
+//  - workspace/session ที่บันทึกไว้ในไฟล์ ids (probe เขียนไว้ก่อนทำงาน → แม้ workspace ถูกลบแล้วก็ลบแชทได้)
+// ⚠️ ห้ามลบ "แชทกำพร้า" ทั้งหมด — ผู้ใช้มีแชทเก่าที่ workspace ถูกลบไปแล้ว (ต้องลบเฉพาะ id ที่สคริปต์สร้าง)
+const idsFile = path.join(ROOT, "desktop", "tools", "probe-ids.json");
+let known = { wsIds: [], sIds: [] };
+try {
+  known = JSON.parse(readFileSync(idsFile, "utf8"));
+} catch {
+  /* ไม่มีไฟล์ = ไม่ต้องลบอะไร */
+}
 const removed = await evaluate(`
   window.confirm = () => true;
+  const known = ${JSON.stringify(known)};
   const st = window.__thaiStore.getSnapshot();
   const wss = (st.workspaces ?? []).map(w => w.id + "|" + (w.path || w.dir || ""));
-  const testWs = wss.filter(x => /r15-|thai-agentic-r15/i.test(x)).map(x => x.split("|")[0]);
-  const ids = [];
+  const testWs = wss.filter(x => /r1[56]-|thai-agentic-r1[56]/i.test(x)).map(x => x.split("|")[0]);
+  for (const id of (known.wsIds ?? [])) if (!testWs.includes(id)) testWs.push(id);
+  const ids = [...(known.sIds ?? [])];
   for (const s of (st.sessions ?? [])) {
-    if (testWs.includes(s.workspaceId)) ids.push(s.id);
+    if (testWs.includes(s.workspaceId) && !ids.includes(s.id)) ids.push(s.id);
   }
   for (const id of ids) {
     const it = [...document.querySelectorAll('.session-item')].find(i => (i.getAttribute('data-sid')||'') === id);
-    if (it) { const del = it.querySelector('.icon[title="ลบ"]'); if (del) { del.click(); await new Promise(r => setTimeout(r, 700)); } }
+    if (it) { const del = it.querySelector('.icon[title="ลบ"]'); if (del) { del.click(); await new Promise(r => setTimeout(r, 900)); } }
     if ((window.__thaiStore.getSnapshot().sessions ?? []).some(x => x.id === id)) {
       try { window.__thaiStore.deleteSession(id); } catch {}
     }
   }
+  await new Promise(r => setTimeout(r, 800));
   for (const ws of testWs) {
     try { await window.__TAURI_INTERNALS__.invoke("remove_workspace", { id: ws }); } catch {}
   }
-  return { testWs, ids, left: (window.__thaiStore.getSnapshot().sessions ?? []).map(s => s.id) };
+  await new Promise(r => setTimeout(r, 800));
+  const left = window.__thaiStore.getSnapshot().sessions ?? [];
+  return { testWs, ids, left: left.map(s => s.id), leftStill: ids.filter(id => left.some(s => s.id === id)) };
 `);
 console.log("ลบแชท/workspace ทดสอบ:", JSON.stringify(removed?.testWs), JSON.stringify(removed?.ids));
 console.log("เหลือแชท:", (removed?.left ?? []).length);
+if ((removed?.leftStill ?? []).length) console.log("⚠️ ยังลบไม่ได้:", JSON.stringify(removed.leftStill));
+
+// อัปเดตไฟล์ ids — เก็บเฉพาะที่ยังไม่ถูกลบ (กันไฟล์บวม)
+try {
+  const leftIds = new Set(removed?.left ?? []);
+  known.sIds = (known.sIds ?? []).filter((x) => leftIds.has(x));
+  known.wsIds = (known.wsIds ?? []).filter((x) => !(removed?.testWs ?? []).includes(x));
+  writeFileSync(idsFile, JSON.stringify(known, null, 2), "utf8");
+} catch {
+  /* เขียนไฟล์ไม่ได้ = ไม่เป็นไร */
+}
 
 // คืน settings ของผู้ใช้
 const restored = await evaluate(`
@@ -115,7 +148,7 @@ const restored = await evaluate(`
     temp: 0.2,
     maxSteps: 100,
     mode: "code",
-    model: "stealth/tinsel-alpha",
+    model: ${JSON.stringify(model)},
     workspaceId: "ws-default",
     planMode: false,
     specMode: true,

@@ -584,6 +584,30 @@ fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
     read_slice(&text, &rel, arg_int(args, "offset"), arg_int(args, "limit"))
 }
 
+/// รอบ #16: กฎ "เขียนได้ที่ไหน"
+/// - main agent (ไม่มี scope) → เขียนได้แค่ใน reports/
+/// - sub-agent (มี scope) → เขียนได้เฉพาะใน scope ที่ main อนุญาต (รวมไฟล์ที่ยังไม่มี)
+fn check_write_target(rel: &str, abs: &Path, root: &Path, scope: &Option<Vec<String>>) -> Result<()> {
+    if let Some(scope) = scope {
+        if !crate::agent::delegate::check_scope(rel, scope) {
+            return Err(AppError::msg(format!(
+                "scope violation: {rel} is outside the delegated scope ({})",
+                scope.join(", ")
+            )));
+        }
+        return Ok(());
+    }
+    let reports_dir = root.join("reports");
+    let abs_norm = abs.to_string_lossy().replace('\\', "/");
+    let reports_norm = reports_dir.to_string_lossy().replace('\\', "/");
+    if !abs_norm.starts_with(&format!("{reports_norm}/")) {
+        return Err(AppError::msg(
+            "Writes are only allowed inside reports/ (e.g. reports/my-report.md)",
+        ));
+    }
+    Ok(())
+}
+
 fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let rel = arg_str(args, "path");
     let content = args
@@ -592,20 +616,17 @@ fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
         .unwrap_or("")
         .to_string();
     let abs = safe_project_path(&rel, &ctx.root)?;
-    let reports_dir = ctx.root.join("reports");
-    let abs_norm = abs.to_string_lossy().replace('\\', "/");
-    let reports_norm = reports_dir.to_string_lossy().replace('\\', "/");
-    if !abs_norm.starts_with(&format!("{reports_norm}/")) {
-        return Err(AppError::msg(
-            "Writes are only allowed inside reports/ (e.g. reports/my-report.md)",
-        ));
-    }
+    // รอบ #16: sub-agent เขียนได้เฉพาะใน scope ที่ main อนุญาต (รวมไฟล์ที่ยังไม่มี)
+    // main agent (ไม่มี scope) เขียนได้แค่ใน reports/ เหมือนเดิม
+    check_write_target(&rel, &abs, &ctx.root, &ctx.scope)?;
     if !is_text_ext(&abs) {
         return Err(AppError::msg(
             "Only text file extensions are allowed (md/txt/json/csv/js/ts/jsx/html/css/py/sh/bat/ps1/yml)",
         ));
     }
-    std::fs::create_dir_all(&reports_dir)?;
+    if let Some(parent) = abs.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     std::fs::write(&abs, &content)?;
     let name = abs
         .file_name()
@@ -1241,6 +1262,44 @@ mod tests {
         assert!(!names.contains(&".git".to_string()), "{names:?}");
         assert!(!names.contains(&".env".to_string()), "{names:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// รอบ #16: file_write — main เขียนได้แค่ reports/ · sub เขียนได้เฉพาะใน scope (ไฟล์ใหม่ได้)
+    #[test]
+    fn write_target_rules_match_js() {
+        let root = std::env::temp_dir().join(format!("ta-r16-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("reports")).unwrap();
+
+        // main agent (ไม่มี scope) → นอก reports/ ไม่ได้
+        let abs_src = root.join("src").join("a.js");
+        let err = check_write_target("src/a.js", &abs_src, &root, &None).unwrap_err();
+        assert!(
+            err.to_string().contains("Writes are only allowed inside reports/"),
+            "{err}"
+        );
+        // main agent → reports/ ได้
+        assert!(check_write_target(
+            "reports/r.md",
+            &root.join("reports").join("r.md"),
+            &root,
+            &None
+        )
+        .is_ok());
+
+        // sub-agent → ใน scope ได้ (ไฟล์ยังไม่มีก็เขียนได้)
+        let scope = Some(vec!["src/a.js".to_string()]);
+        assert!(check_write_target("src/a.js", &abs_src, &root, &scope).is_ok());
+        // sub-agent → นอก scope ไม่ได้
+        let err2 =
+            check_write_target("src/b.js", &root.join("src").join("b.js"), &root, &scope)
+                .unwrap_err();
+        assert!(
+            err2.to_string()
+                .contains("scope violation: src/b.js is outside the delegated scope (src/a.js)"),
+            "{err2}"
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

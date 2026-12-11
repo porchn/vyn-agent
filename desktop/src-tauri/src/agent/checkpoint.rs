@@ -29,6 +29,9 @@ const SKIP_FILES: &[&str] = &[".agent_memory.json", ".openrouter_key", "agent-ap
 pub struct CkptFile {
     pub rel: String,
     pub backup: String,
+    /// รอบ #16: ไฟล์ยังไม่มีอยู่ตอนถ่าย snapshot (ถูกสร้างใหม่) → diff = บรรทัดที่เพิ่มทั้งหมด · revert = ลบไฟล์
+    #[serde(default)]
+    pub created: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,7 +102,23 @@ fn new_id() -> String {
 }
 
 /// เก็บสำเนาไฟล์ 1 ไฟล์ — ต้องไม่ทำให้ run พัง
-fn add_backup(store: &Store, abs: &Path, rec: &mut CkptRecord) {
+/// `created_ok` = true (รอบ #16) → ถ้าไฟล์ยังไม่มีอยู่ ให้บันทึกว่า "ถูกสร้างใหม่" แทนการข้าม
+fn add_backup(store: &Store, abs: &Path, rec: &mut CkptRecord, created_ok: bool) {
+    let rel = abs
+        .strip_prefix(&rec.root)
+        .unwrap_or(abs)
+        .to_string_lossy()
+        .replace('\\', "/");
+    if !abs.exists() {
+        if created_ok {
+            rec.files.push(CkptFile {
+                rel,
+                backup: String::new(),
+                created: true,
+            });
+        }
+        return;
+    }
     let Ok(buf) = std::fs::read(abs) else { return };
     if buf.len() as u64 > MAX_FILE_BYTES {
         return;
@@ -112,14 +131,10 @@ fn add_backup(store: &Store, abs: &Path, rec: &mut CkptRecord) {
     if std::fs::write(&bk, &buf).is_err() {
         return;
     }
-    let rel = abs
-        .strip_prefix(&rec.root)
-        .unwrap_or(abs)
-        .to_string_lossy()
-        .replace('\\', "/");
     rec.files.push(CkptFile {
         rel,
         backup: bk.to_string_lossy().to_string(),
+        created: false,
     });
 }
 
@@ -127,12 +142,14 @@ fn add_backup(store: &Store, abs: &Path, rec: &mut CkptRecord) {
 // snapshot
 // ---------------------------------------------------------------------
 /// snapshot ไฟล์เดียว (ก่อน file_edit / file_write)
+/// `created_ok` = true → ถ้าไฟล์ยังไม่มีอยู่ ให้บันทึกเป็น "ถูกสร้างใหม่" (รอบ #16)
 pub fn snapshot_one(
     store: &Store,
     abs: &Path,
     kind: &str,
     run_id: &str,
     root: &Path,
+    created_ok: bool,
 ) -> Option<CkptRecord> {
     let mut rec = CkptRecord {
         id: new_id(),
@@ -142,7 +159,7 @@ pub fn snapshot_one(
         files: Vec::new(),
         root: root.to_string_lossy().to_string(),
     };
-    add_backup(store, abs, &mut rec);
+    add_backup(store, abs, &mut rec, created_ok);
     if rec.files.is_empty() {
         None
     } else {
@@ -193,7 +210,7 @@ pub fn snapshot_project(store: &Store, run_id: &str, root: &Path) -> Option<Ckpt
         if !is_text_file(entry.path()) {
             continue;
         }
-        add_backup(store, entry.path(), &mut rec);
+        add_backup(store, entry.path(), &mut rec, false);
     }
 
     if rec.files.is_empty() {
@@ -217,7 +234,8 @@ pub fn checkpoint_before(
     let rec = if (name == "file_edit" || name == "file_write") && args.get("path").is_some() {
         let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let abs = crate::agent::exec::safe_project_path(rel, root).ok()?;
-        snapshot_one(store, &abs, "file", run_id, root)
+        // รอบ #16: file_write ที่ไฟล์ยังไม่มี = ไฟล์ที่จะถูกสร้างใหม่ → เก็บหลักฐานไว้ด้วย
+        snapshot_one(store, &abs, "file", run_id, root, name == "file_write")
     } else if name == "run_command" {
         snapshot_project(store, run_id, root)
     } else {
@@ -385,12 +403,19 @@ pub fn restore_checkpoint(store: &Store, id: &str) -> Result<Vec<String>> {
 
     let mut restored = Vec::new();
     for f in &rec.files {
-        if !Path::new(&f.backup).exists() {
-            continue;
-        }
         let abs = root.join(&f.rel);
         // กัน path escape
         if !abs.starts_with(&root) {
+            continue;
+        }
+        // รอบ #16: ไฟล์ที่ถูกสร้างใหม่ (ไม่มีไฟล์สำรอง) → ย้อนกลับ = ลบไฟล์ทิ้ง
+        if f.created {
+            if std::fs::remove_file(&abs).is_ok() {
+                restored.push(f.rel.clone());
+            }
+            continue;
+        }
+        if !Path::new(&f.backup).exists() {
             continue;
         }
         if let Some(parent) = abs.parent() {
@@ -419,6 +444,38 @@ mod tests {
     fn diff_identical_is_all_same() {
         let d = diff_text("x\ny", "x\ny");
         assert!(d.iter().all(|l| l.t == "same"));
+    }
+
+    /// รอบ #16: ไฟล์ที่ถูกสร้างใหม่ → checkpoint ต้องบันทึกว่า created (diff = บรรทัดที่เพิ่ม · revert = ลบไฟล์)
+    #[test]
+    fn created_file_is_recorded_as_created() {
+        let dir = std::env::temp_dir().join(format!("ta-r16-ckpt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::state::Store::new(dir.join("state"));
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+
+        // ไฟล์ยังไม่มี → ถูกสร้างใหม่ (created = true · ไม่มีไฟล์สำรอง)
+        let abs = root.join("src").join("new.js");
+        let rec = snapshot_one(&store, &abs, "file", "run-1", &root, true).expect("record");
+        assert_eq!(rec.files.len(), 1);
+        assert!(rec.files[0].created);
+        assert_eq!(rec.files[0].rel, "src/new.js");
+        assert!(rec.files[0].backup.is_empty());
+
+        // ไฟล์มีอยู่แล้ว → created = false + มีไฟล์สำรอง
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, "x").unwrap();
+        let rec2 = snapshot_one(&store, &abs, "file", "run-1", &root, true).expect("record");
+        assert!(!rec2.files[0].created);
+        assert!(!rec2.files[0].backup.is_empty());
+
+        // ไฟล์ไม่มี และไม่อนุญาตให้สร้าง → ไม่บันทึก
+        let gone = root.join("gone.js");
+        assert!(snapshot_one(&store, &gone, "file", "run-1", &root, false).is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

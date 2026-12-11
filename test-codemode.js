@@ -7,6 +7,7 @@
  *  D) system prompt โหมด code มี VERIFICATION GATE — research ไม่มี
  *  E) file_edit แบบ oldString ซ้ำหลายจุด → ต้อง error ให้เพิ่ม context (ACI: ทำพลาดยาก)
  *  F) file_grep คืน path:line ถูกไฟล์
+ *  G) รอบ #16: file_write ใน scope = สร้างไฟล์ใหม่ได้ · นอก scope = scope violation
  * รัน: node test-codemode.js
  */
 process.env.AGENT_EVENTS_FILE = require("node:path").join(require("node:os").tmpdir(), "cm-ev-test.jsonl");
@@ -200,6 +201,22 @@ const sysPrompt = (body) => body.messages.find((m) => m.role === "system")?.cont
   results = [];
   const ansF = await agentLoop("หาด้วย grep ว่า dup", { tools: getTools("code"), mode: "code", maxSteps: 4, noBanner: true });
   assert("F1 grep คืน path:line จาก lib.js", results.some((r) => /lib\.js:2:/.test(r)));
+
+  // -------- Scenario G (รอบ #16): file_write ใน scope = สร้างไฟล์ใหม่ได้ · นอก scope = ถูกบล็อก --------
+  const madeFile = require("node:path").join(PROJ, "src", "created.js");
+  const evilFile = require("node:path").join(PROJ, "evil.js");
+  turnsScenarios = [
+    [{ tool_calls: [{ name: "file_write", args: { path: "src/created.js", content: "export const ok = 1;\n" } }] }],
+    [{ tool_calls: [{ name: "file_write", args: { path: "evil.js", content: "boom\n" } }] }],
+    [{ content: "จบ" }],
+    ...Array.from({ length: 20 }, () => [{ content: "done" }]),
+  ];
+  results = [];
+  await agentLoop("สร้างไฟล์ใหม่ใน scope", { tools: getTools("code"), mode: "code", maxSteps: 5, noBanner: true, scope: ["src/created.js"] });
+  assert("G1 file_write ใน scope สร้างไฟล์ใหม่ได้ (โฟลเดอร์แม่ก็สร้างให้)", fs.existsSync(madeFile) && /export const ok/.test(fs.readFileSync(madeFile, "utf8")));
+  assert("G2 ข้อความ Saved ... ชี้ path ถูก", results.some((r) => /Saved \d+ chars to src\/created\.js/.test(r)));
+  assert("G3 file_write นอก scope → scope violation", results.some((r) => /scope violation: evil\.js is outside the delegated scope \(src\/created\.js\)/.test(r)));
+  assert("G4 ไฟล์นอก scope ไม่ถูกสร้าง", !fs.existsSync(evilFile));
 
   console.log("\nผลรวม: " + (errors.length ? "FAIL — " + errors.join(", ") : "ALL PASS ✅"));
   process.exit(errors.length ? 1 : 0);

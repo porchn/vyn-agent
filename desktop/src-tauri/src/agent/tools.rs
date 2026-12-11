@@ -53,9 +53,9 @@ pub fn base_specs() -> Vec<Value> {
         ),
         spec(
             "file_write",
-            "Write a text file into the project's reports/ folder.",
+            "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope.",
             json!({
-                "path": { "type": "string", "description": "path inside reports/" },
+                "path": { "type": "string", "description": "path inside reports/ (main agent) or inside the delegated scope (sub-agent)" },
                 "content": { "type": "string" }
             }),
             &["path", "content"],
@@ -224,18 +224,18 @@ pub struct ToolOptions {
 
 /// tool ที่ sub-agent ใช้ไม่ได้ (เหมือน SUBAGENT_EXCLUDE ใน JS)
 /// ⚠️ รอบ #15: เพิ่ม task_verify (main เท่านั้น) · run_command (sub ไม่รันคำสั่ง)
+/// ⚠️ รอบ #16: เอา file_write ออก — sub เขียนไฟล์ใหม่ได้ (บังคับให้อยู่ใน scope)
 const SUBAGENT_EXCLUDE: &[&str] = &[
     "research_subagent",
     "task_verify",
     "memory_save",
     "memory_recall",
-    "file_write",
     "js_eval",
     "run_command",
 ];
 
 /// tool ของ sub-agent แบบมอบงาน (delegation) — รอบ #15
-/// = base + project_read + code (มี file_edit) − SUBAGENT_EXCLUDE
+/// = base + project_read + code (มี file_edit + file_write) − SUBAGENT_EXCLUDE
 /// ⚠️ parity: คู่กับ SUBAGENT_TOOLS ใน research-agent.js
 pub fn subagent_specs() -> Vec<Value> {
     let mut out = base_specs();
@@ -438,8 +438,9 @@ mod tests {
         assert!(names.contains(&"plan_done"));
     }
 
+    /// รอบ #16: sub-agent ได้ file_write แล้ว (เขียนไฟล์ใหม่ใน scope ได้) — แต่ยังไม่ได้ memory/js_eval
     #[test]
-    fn subagent_loses_write_tools() {
+    fn subagent_keeps_file_write_but_loses_memory_tools() {
         let opts = ToolOptions {
             trusted: true,
             subagent: true,
@@ -450,8 +451,8 @@ mod tests {
             .iter()
             .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
             .collect();
-        assert!(!names.contains(&"file_write"));
-        assert!(!names.contains(&"memory_save"));
+        assert!(names.contains(&"file_write"), "{:?}", names);
+        assert!(!names.contains(&"memory_save"), "{:?}", names);
         assert!(names.contains(&"web_search"));
     }
 
@@ -485,6 +486,7 @@ mod tests {
     }
 
     /// รอบ #15: sub-agent แบบมอบงานได้ file_edit แต่ไม่ได้ run_command / task_verify
+    /// รอบ #16: ได้ file_write ด้วย (เขียนไฟล์ใหม่ได้ — บังคับ scope ที่ runtime)
     #[test]
     fn delegated_subagent_has_file_edit_but_not_run_command() {
         let specs = subagent_specs();
@@ -494,11 +496,11 @@ mod tests {
             .collect();
         assert!(names.contains(&"file_edit"), "{:?}", names);
         assert!(names.contains(&"file_read"));
+        assert!(names.contains(&"file_write"), "{:?}", names);
         assert!(!names.contains(&"run_command"), "{:?}", names);
-        assert!(!names.contains(&"file_write"), "{:?}", names);
         assert!(!names.contains(&"task_verify"), "{:?}", names);
         assert!(!names.contains(&"research_subagent"), "{:?}", names);
-        assert_eq!(names.len(), 7, "{:?}", names);
+        assert_eq!(names.len(), 8, "{:?}", names);
     }
 
     /// รอบ #15: task_verify มีเฉพาะ main เท่านั้น
@@ -552,8 +554,9 @@ mod tests {
         }
     }
 
+    /// รอบ #16: sub-agent ได้ file_write (เขียนไฟล์ใหม่ใน scope) + ยังอ่านไฟล์ได้
     #[test]
-    fn subagent_keeps_file_read_but_loses_write_tools() {
+    fn subagent_keeps_file_read_but_loses_memory_and_eval() {
         let opts = ToolOptions {
             trusted: true,
             subagent: true,
@@ -564,9 +567,9 @@ mod tests {
             .iter()
             .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()))
             .collect();
-        assert!(!names.contains(&"file_write"));
-        assert!(!names.contains(&"memory_save"));
-        assert!(!names.contains(&"js_eval"));
+        assert!(names.contains(&"file_write"), "{:?}", names);
+        assert!(!names.contains(&"memory_save"), "{:?}", names);
+        assert!(!names.contains(&"js_eval"), "{:?}", names);
         // JS รุ่นล่าสุด: file_read ยังใช้ได้ (ไม่อยู่ใน SUBAGENT_EXCLUDE)
         assert!(names.contains(&"file_read"));
         assert!(names.contains(&"file_list"));

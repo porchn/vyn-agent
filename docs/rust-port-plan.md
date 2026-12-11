@@ -1525,6 +1525,70 @@ scope_key(root) = sanitize(basename(root)) + "-" + md5(normalized_path)[0..8]
 2. **โมเดลหลักที่ผู้ใช้ใช้อยู่ถูกถอดออกจาก OpenRouter** (`stealth/tinsel-alpha` ไม่อยู่ในลิสต์แล้ว) → ตอนที่ดึงลิสต์สำเร็จ แอปจะ error ตรง ๆ ("Model not found or doesn't support tool calling") — ต้องให้ผู้ใช้เลือกโมเดลใหม่ (ฟรีที่มี tools: `nvidia/nemotron-3.5-lightning:free` ฯลฯ)
 3. **โมเดลฟรีที่ verbose มากจบงานไม่ทัน** (F2/F4 ชน maxSteps) → ต้องวัด "งานต่อก้าว" ไม่ใช่แค่คุณภาพผลสุดท้าย
 
+### 9.22 🧩 เฟส 2 — sub-agent สร้างไฟล์ใหม่ได้ (รอบ 16)
+
+**ปัญหาที่แก้:** รอบ 15 เจอว่า sub-agent **สร้างไฟล์ใหม่ไม่ได้** — `file_edit` ต้องมีไฟล์อยู่แล้ว และ `file_write` ถูกตัดออกจากชุด tool ของ sub (และอนุญาตแค่ `reports/`) → งานที่ต้อง "สร้างไฟล์" ต้องให้ main ทำเอง (ชั้นเครื่องตรวจจับได้ → บังคับให้ main ตรวจเอง → กินโทเคน main เปล่า)
+
+**หลักการ (เฟส 2 — สไลซ์แคบ):**
+1. `file_write` เข้าชุด tool ของ sub (sub tools 7 → **8**) แต่ **เขียนได้เฉพาะใน `scope`** ที่ main อนุญาต — กฎเดียวกับ `file_edit` (นอก scope = `scope violation: … is outside the delegated scope (…)`)
+2. **main agent ไม่เปลี่ยนพฤติกรรม** — ยังเขียนได้แค่ใน `reports/` (โฟลเดอร์แม่ที่ไม่มีก็สร้างให้)
+3. **หลักฐานต้องเป็น diff จริง** — checkpoint เพิ่มฟิลด์ `created` (ไฟล์ที่ยังไม่มีตอนถ่าย snapshot) → diff = บรรทัดที่เพิ่มทั้งหมด · **ย้อนกลับ = ลบไฟล์** (พร้อมใช้ต่อในเฟส 2 เรื่อง auto-revert)
+
+#### ไฟล์ที่แตะ (Rust ↔ JS parity)
+
+| ไฟล์ | Rust | JS |
+|---|---|---|
+| กฎ "เขียนได้ที่ไหน" | `exec.rs` → `check_write_target()` (เขียนแยกเป็นฟังก์ชัน → unit test ได้) | `research-agent.js` → `toolFileWrite()` (ctx.scope) |
+| ชุด tool ของ sub | `tools.rs` → `SUBAGENT_EXCLUDE` **ตัด `file_write` ออก** → `subagent_specs()` = 8 | `research-agent.js` → `SUBAGENT_EXCLUDE` / `SUBAGENT_TOOLS` = 8 |
+| spec ของ tool | `tools.rs` → "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope." | `research-agent.js` → `TOOL_SPECS` (ข้อความเดียวกันทุกตัวอักษร) |
+| prompt | `prompt.rs` → `DELEGATE_RULES` ("scope รวมถึงไฟล์ใหม่") · `SUB_RULES` ("แก้หรือสร้างไฟล์ได้เฉพาะใน scope") | `research-agent.js` → `DELEGATE_RULES` · `SUB_RULES` (คัดตรง ๆ) |
+| checkpoint | `checkpoint.rs` → `CkptFile.created` + `add_backup(created_ok)` + `restore_checkpoint` ลบไฟล์ที่ถูกสร้าง | `research-agent.js` → `addBackup(createdOk)` · `restoreCheckpoint` ลบไฟล์ที่ถูกสร้าง |
+
+#### เทสต์
+
+| ชุด | ผล |
+|---|---|
+| `cargo test` | **177 passed · 0 failed** (+2 เคสใหม่: `write_target_rules_match_js` · `created_file_is_recorded_as_created`) |
+| JS 13 ชุด | ผ่านหมด · เพิ่ม `test-codemode.js` เคส G (สร้างไฟล์ใหม่ใน scope + นอก scope = บล็อก) และ `test-tier1.js` เคส 5b–5d (checkpoint created → diff เห็นบรรทัดที่เพิ่ม → restore ลบไฟล์) |
+| `parity-check.mjs` | **PASS** (+6 จุด: file_write 2 แบบ · ข้อความ scope violation · ข้อความ reports/ · ฟิลด์ `created`) |
+| `tsc --noEmit` | exit 0 |
+
+#### โปรบกลไกบนแอปจริง
+
+`desktop/tools/probe-delegate.mjs` (งาน: สร้างไฟล์ใหม่ `src/util.js` โดยมอบเป็นงานย่อย 1 ชิ้น · โมเดล `nvidia/nemotron-3.5-lightning:free` · maxSteps 20) → **กลไกรอบ 16 ทำงานจริงครบทุกชั้น**:
+
+```
+🧩 delegation เปิด — main อาจแตกงานแล้วมอบให้ sub-agent ทำ
+🧩 delegated d1 · scope=[src/util.js] · accept=[file:src/util.js exists]
+  spawning d1 for brief: "Create src/util.js with a slugify(text) function that lowercases the input, keep..."
+[sub d1]   Model requests: file_list
+[sub d1]   Model requests: file_write
+  → file_write({"path":"src/util.js","content":"function slugify(text) {\n  return text\n    .toLowerCase()..."})
+  🔒 checkpoint (1 file) ก่อน file_write        ← หลักฐาน: ไฟล์ยังไม่มี → บันทึกเป็น created
+  ← file_write: Saved 147 chars to src/util.js (util.js)   ← ✅ สร้างไฟล์ใหม่ใน scope สำเร็จ
+[sub d1]   Model requests: file_read
+✅ verify d1 ผ่าน (เครื่องตรวจ): file:src/util.js exists   ← งานปิดอัตโนมัติ (main ไม่ต้องตรวจซ้ำ)
+```
+
+**สัญญาณจากการโปรบ:** `delegated` ✅ · `spawn` ✅ · `machinePass` ✅ · `machineFail` — ไม่มี · `taskVerify` ✅ · `scopeViolation` — ไม่มี · **`fileCreated` ✅** · **`fileWriteUsed` ✅**
+
+**ไฟล์ที่ sub สร้างจริง** (`src/util.js` — ตรวจด้วยตา):
+
+```js
+function slugify(text) {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+module.exports = slugify;
+```
+
+คำตอบสุดท้ายของ main มีครบ 3 หัวข้อตามกฎ (`เสร็จแล้ว:` / `ยังค้าง:` / `ต่างจากแผน:`)
+
+> **โปรบรอบ 16 ครั้งแรก (งาน 2 ไฟล์)** ให้บทเรียน: โมเดลฟรีที่ verbose มอบงานย่อยแค่ 1 ชิ้น (แก้ `src/calc.js`) แล้ววน `file_edit` จนชน maxSteps — เพราะ `accept` ที่โมเดลเขียนไม่ตรงรูปแบบ (เขียนเป็นบรรทัดเดียว แต่ไฟล์จริงเป็นหลายบรรทัด) → **ชั้นเครื่องตรวจจับได้ → บังคับให้ main ตรวจเอง** (ทำงานถูกต้องตามสเปก) · บทเรียน: `accept` ต้องเขียนให้ตรงข้อความจริงในไฟล์ ไม่งั้นงานจะไม่ผ่านชั้นเครื่อง
+
 ## 10. คำสั่งที่ใช้ตรวจงาน (copy-ready)
 
 ```powershell

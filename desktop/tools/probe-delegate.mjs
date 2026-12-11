@@ -3,7 +3,7 @@
 //
 // ใช้: node tools/probe-delegate.mjs [--port 9446] [--model <id>] [--steps N] [--task "..."]
 import { spawn } from "node:child_process";
-import { existsSync, rmSync, mkdirSync, cpSync } from "node:fs";
+import { existsSync, rmSync, mkdirSync, cpSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
@@ -139,6 +139,14 @@ const sid = await evaluate(`
 `);
 console.log("แชท:", sid);
 
+// บันทึก id ที่สคริปต์สร้าง (ไว้ให้ restore-user-state.mjs ลบทิ้งแน่นอน ถ้า probe ล้มก่อนลบเสร็จ)
+const idsFile = path.join(ROOT, "desktop", "tools", "probe-ids.json");
+let known = { wsIds: [], sIds: [] };
+try { known = JSON.parse(readFileSync(idsFile, "utf8")); } catch { /* ไม่มีไฟล์ = ครั้งแรก */ }
+if (wsId && !known.wsIds.includes(wsId)) known.wsIds.push(wsId);
+if (sid && !known.sIds.includes(sid)) known.sIds.push(sid);
+writeFileSync(idsFile, JSON.stringify(known, null, 2), "utf8");
+
 await evaluate(`
   const ta = document.querySelector('.composer textarea');
   const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
@@ -175,6 +183,7 @@ for (const a of snap?.answers ?? []) console.log("  A>", String(a).slice(0, 900)
 for (const e of snap?.errors ?? []) console.log("  E>", String(e).slice(0, 400));
 
 const logText = (snap?.logs ?? []).join("\n");
+const createdFile = path.join(FIXTURE_DIR, "src", "util.js");
 const marks = {
   delegated: /🧩 delegated/.test(logText),
   spawn: /spawning d1/.test(logText),
@@ -184,20 +193,30 @@ const marks = {
   gate: /🔎 gate/.test(logText),
   scopeViolation: /scope violation/i.test(logText),
   delegationRules: /delegation เปิด/.test(logText),
+  // รอบ #16: sub-agent สร้างไฟล์ใหม่ใน scope ได้
+  fileCreated: existsSync(createdFile),
+  fileWriteUsed: /file_write|Saved \d+ chars/.test(logText),
 };
 console.log("\n===== สัญญาณ =====");
 console.log(JSON.stringify(marks, null, 2));
+if (existsSync(createdFile)) {
+  const { readFileSync } = await import("node:fs");
+  console.log("\n===== ไฟล์ที่ sub สร้าง (src/util.js) =====");
+  console.log(readFileSync(createdFile, "utf8").slice(0, 500));
+}
 
 // cleanup
-await evaluate(`
+const cleanup = await evaluate(`
   window.confirm = () => true;
   const it = [...document.querySelectorAll('.session-item')].find(i => (i.getAttribute('data-sid')||'') === ${JSON.stringify(sid)});
-  if (it) { const del = it.querySelector('.icon[title="ลบ"]'); if (del) { del.click(); await new Promise(r => setTimeout(r, 800)); } }
+  if (it) { const del = it.querySelector('.icon[title="ลบ"]'); if (del) { del.click(); await new Promise(r => setTimeout(r, 900)); } }
   if ((window.__thaiStore.getSnapshot().sessions ?? []).some(x => x.id === ${JSON.stringify(sid)})) {
     try { window.__thaiStore.deleteSession(${JSON.stringify(sid)}); } catch {}
   }
-  return 1;
+  await new Promise(r => setTimeout(r, 900));
+  return { still: (window.__thaiStore.getSnapshot().sessions ?? []).some(x => x.id === ${JSON.stringify(sid)}) };
 `);
+console.log("ลบแชททดสอบ:", cleanup?.still ? "ยังค้าง (restore-user-state.mjs จะลบต่อ)" : "สำเร็จ");
 if (wsId) {
   await evaluate(
     `return await window.__TAURI_INTERNALS__.invoke("remove_workspace", { id: ${JSON.stringify(wsId)} }).then(() => "ok").catch(e => "err:" + e);`,
@@ -215,8 +234,15 @@ await evaluate(
     delegate: orig?.delegate ?? true,
   })});`,
 );
+await sleep(1200); // ให้แอปเขียนไฟล์ state ลงดิสก์เสร็จก่อนปิด
+if (!cleanup?.still) {
+  known.sIds = known.sIds.filter((x) => x !== sid);
+  known.wsIds = known.wsIds.filter((x) => x !== wsId);
+  writeFileSync(idsFile, JSON.stringify(known, null, 2), "utf8");
+}
 rmSync(FIXTURE_DIR, { recursive: true, force: true });
+const finalSettings = await evaluate(`return window.__thaiStore.getSnapshot().settings;`);
 cdp.close();
 child.kill();
-console.log("\nsettings คืนแล้ว:", JSON.stringify(await evaluate(`return window.__thaiStore.getSnapshot().settings;`)));
+console.log("\nsettings คืนแล้ว:", JSON.stringify(finalSettings));
 process.exit(0);

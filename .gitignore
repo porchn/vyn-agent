@@ -41,4 +41,5 @@ desktop/tools/*.png
 desktop/tools/*.log
 desktop/*.log
 desktop/r15-quality.json
+desktop/tools/probe-ids.json
 desktop-rust-port.zip

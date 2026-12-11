@@ -169,6 +169,17 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 
 **เฟส 2 (รออนุมัติ):** มอบงานขนานจริง · auto-revert เมื่อไม่ผ่าน (ใช้ checkpoint ที่บันทึกไว้) · `delegate_tasks` เต็มรูปแบบ · retry cap 2 · โมเดลคู่งานแยกเป็น dropdown · เกณฑ์วัดคุณภาพ F1–F3 เป็นเกณฑ์ CI
 
+## 14. 🧩 เฟส 2 — sub-agent สร้างไฟล์ใหม่ได้ (รอบ 16) — ✅ (2026-12-08)
+- [x] 🩹 แก้ข้อจำกัดรอบ 15: `file_write` ถูกตัดจากชุด tool ของ sub → **เอาออกจาก `SUBAGENT_EXCLUDE`** (sub tools 7 → **8**) + บังคับ scope ใน `file_write` (Rust `check_write_target` / JS `toolFileWrite`) → นอก scope = `scope violation: … is outside the delegated scope (…)`
+- [x] 📄 `file_write` 2 โหมด: **main agent** → `reports/` เท่านั้น (เหมือนเดิม) · **sub-agent** → เฉพาะใน `scope` (สร้างไฟล์ใหม่ + โฟลเดอร์แม่ได้)
+- [x] 🧠 prompt บอกโมเดล: `DELEGATE_RULES` ("scope รวมถึงไฟล์ใหม่ที่ต้องสร้าง") + `SUB_RULES` ("แก้หรือสร้างไฟล์ได้เฉพาะใน scope · ไฟล์ใหม่ใช้ file_write") — คัดตรงกันทุกตัวอักษรทั้ง 2 ฝั่ง
+- [x] 🔒 หลักฐานไฟล์ใหม่: checkpoint เพิ่มฟิลด์ `created` (ไฟล์ที่ยังไม่มีตอนถ่าย snapshot) → diff = บรรทัดที่เพิ่มทั้งหมด · ย้อนกลับ = **ลบไฟล์** (Rust + JS เหมือนกัน)
+- [x] 🧪 เทส: cargo **177** (+2 เคสใหม่ `write_target_rules_match_js` · `created_file_is_recorded_as_created`) · JS 13 ชุด (test-codemode เคส G: สร้างไฟล์ใหม่ใน scope + นอก scope = บล็อก · test-tier1 เคส 5b–5d: checkpoint created) · parity +6 จุด · `tsc --noEmit` exit 0
+- [x] 🔬 โปรบจริงบนแอป (`desktop/tools/probe-delegate.mjs`): sub สร้าง `src/util.js` สำเร็จ (`file_write: Saved 147 chars to src/util.js`) → ชั้นเครื่องตรวจผ่าน (`✅ verify d1 ผ่าน (เครื่องตรวจ): file:src/util.js exists`) → งานปิดอัตโนมัติ (main ไม่ต้องตรวจซ้ำ) · **0 scope violation**
+- [x] 🧹 คืนสถานะผู้ใช้หลังเทสต์ (`desktop/tools/restore-user-state.mjs`): ลบแชท/workspace ที่สคริปต์สร้าง (ระบุ id จาก `desktop/tools/probe-ids.json` — ลบเฉพาะของสคริปต์) + คืนค่า settings เดิม → **เหลือแชท 5 / workspace 5 ตามเดิม**
+
+**เฟส 2 ที่เหลือ (รออนุมัติ):** มอบงานขนานจริง · auto-revert เมื่อไม่ผ่าน (ตอนนี้ checkpoint รองรับไฟล์ที่ถูกสร้างใหม่แล้ว) · `delegate_tasks` เต็มรูปแบบ · retry cap 2 · โมเดลคู่งานแยกเป็น dropdown · เกณฑ์วัดคุณภาพ F1–F3 เป็นเกณฑ์ CI
+
 ---
 **ลำดับทำที่แนะนำ:** ~~วงจร 1 MVP → เทส mock → ให้ user ทดสอบจริง → วงจร 2 → Code Mode → วงจร 3~~ **ครบทั้ง 3 วงจรแล้ว (v14)** — วงจรต่อไป:
 **กติกากลาง:** ทุก feature ใหม่ต้องตอบได้ว่า "ช่วยโมเดลธรรมดาเก่งขึ้นได้อย่างไร และกิน token เพิ่มเท่าไหร่"

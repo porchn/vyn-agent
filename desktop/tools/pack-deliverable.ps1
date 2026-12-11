@@ -83,6 +83,10 @@ Get-ChildItem -Recurse -File $stage -Include *.png, *.zip, *.log -ErrorAction Si
   Where-Object { $_.FullName -notmatch "icons" } |
   ForEach-Object { Remove-Item $_.FullName -Force }
 
+# ไม่เอาไฟล์ state ของเครื่อง (id ของแชท/workspace ทดสอบ)
+Get-ChildItem -Recurse -File $stage -Filter "probe-ids.json" -ErrorAction SilentlyContinue |
+  ForEach-Object { Remove-Item $_.FullName -Force }
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $out, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Remove-Item -Recurse -Force $stage
