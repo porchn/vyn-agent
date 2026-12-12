@@ -225,6 +225,8 @@ pub struct Delegated {
     pub status: VerifyStatus,
     pub retries: u8,
     pub checkpoint: Option<String>,
+    /// รอบ #17: checkpoint **ทุกอัน** ของงานนี้ (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
+    pub ckpt_ids: Vec<String>,
     pub summary: String,
 }
 
@@ -240,6 +242,7 @@ impl Delegated {
             status: VerifyStatus::Open,
             retries: 0,
             checkpoint: None,
+            ckpt_ids: Vec::new(),
             summary: String::new(),
         }
     }

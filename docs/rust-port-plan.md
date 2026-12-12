@@ -1589,6 +1589,58 @@ module.exports = slugify;
 
 > **โปรบรอบ 16 ครั้งแรก (งาน 2 ไฟล์)** ให้บทเรียน: โมเดลฟรีที่ verbose มอบงานย่อยแค่ 1 ชิ้น (แก้ `src/calc.js`) แล้ววน `file_edit` จนชน maxSteps — เพราะ `accept` ที่โมเดลเขียนไม่ตรงรูปแบบ (เขียนเป็นบรรทัดเดียว แต่ไฟล์จริงเป็นหลายบรรทัด) → **ชั้นเครื่องตรวจจับได้ → บังคับให้ main ตรวจเอง** (ทำงานถูกต้องตามสเปก) · บทเรียน: `accept` ต้องเขียนให้ตรงข้อความจริงในไฟล์ ไม่งั้นงานจะไม่ผ่านชั้นเครื่อง
 
+### 9.23 ↩️ เฟส 2 — auto-revert เมื่อ verify ไม่ผ่าน + re-plan gate (รอบ 17)
+
+**ปัญหาที่แก้:** รอบ 16 เจอว่าเมื่องานย่อยไม่ผ่านเกณฑ์ (เช่น `accept` ที่ main เขียนไม่ตรงข้อความจริงในไฟล์) → main ต้องใช้ token ตรวจเอง → วนจนชน maxSteps (วัดจริงรอบ 16: 16 step · ~63k tok) และ **ไฟล์ที่ sub แก้แล้วค้างอยู่ในโปรเจกต์** (ไม่มี rollback → งานพังทิ้งไว้ = สกปรกโปรเจกต์ผู้ใช้)
+
+**หลักการ:**
+1. งานที่ verify ไม่ผ่าน → **ย้อนกลับอัตโนมัติ** (จาก checkpoint ของงานนั้น ย้อนเวลาย้อนหลับ) → สั่งใหม่ได้เลยโดยไม่ทับงานเก่า
+2. ไฟล์ที่ถูก **สร้างใหม่** ต้องถูก **ลบทิ้ง** (ใช้ฟิลด์ `created` จากรอบ 16) — ไม่งั้นรอบแรกทิ้งไฟล์เปล่าไว้
+3. `escalate` = main ตัดสินใจจัดการเอง → **คงไฟล์ไว้** (ไม่ย้อนกลับ) + บอก main ชัดว่าไฟล์ยังอยู่
+4. **re-plan gate**: งานที่ escalate → บังคับให้ main ระบุแผนใหม่ในคำตอบสุดท้าย (หัวข้อ 'ต่างจากแผน:') ก่อนจบรอบ — กัน main จบรอบแล้วลืมว่ามีงานค้าง
+
+#### ไฟล์ที่แตะ (Rust ↔ JS parity)
+
+| ไฟล์ | Rust | JS |
+|---|---|---|
+| เก็บ checkpoint ทุกอันของงาน | `delegate.rs` → `Delegated.ckpt_ids` | `research-agent.js` → `entry.checkpoints` (คืนจาก `runSubagent`) |
+| ย้อนกลับ | `checkpoint.rs` → `restore_many()` (ย้อนเวลาย้อนหลับ) | `research-agent.js` → `revertCheckpoints()` |
+| จุดเรียก | `agent/mod.rs` → `task_verify{fail}` → `restore_many` + log | `research-agent.js` → `taskVerify` → `revertCheckpoints` + log |
+| re-plan gate | `agent/mod.rs` → `MAX_REPLAN_HITS` + บล็อกก่อนคำตอบสุดท้าย | `research-agent.js` → `MAX_REPLAN_HITS` + `ctx.replanHits` |
+| prompt | `prompt.rs` → `DELEGATE_RULES` (บอกว่างานที่ไม่ผ่านถูกย้อนกลับแล้ว) | `research-agent.js` → `DELEGATE_RULES` (คัดตรงทุกตัวอักษร) |
+
+#### เทสต์
+
+| ชุด | ผล |
+|---|---|
+| `cargo test` | **179 passed · 0 failed** (+2 เคส `task_verify_fail_reverts_task_files`: ไฟล์ที่แก้กลับเป็นเดิม + ไฟล์ที่สร้างใหม่ถูกลบ · `only_read_only_tools_are_cacheable`) |
+| JS 13 ชุด | ผ่านหมด · เพิ่ม `test-tier1.js` เคส 5e/5f (ย้อนกลับไฟล์ที่แก้ + ลบไฟล์ที่สร้างใหม่) 5g (นโยบาย cache) และ `test-mock.js` เคส A4 (re-plan gate) + **E1–E3** (อ่านไฟล์หลังแก้ต้องได้เนื้อใหม่ ไม่ใช่ของที่ cache ไว้) |
+| `parity-check.mjs` | **PASS** (+17 จุด: ข้อความ log/ผลลัพธ์ย้อนกลับ · re-plan · `MAX_REPLAN_HITS` · `READ_ONLY_TOOLS` ทั้ง 2 ฝั่งตรงกันทุกตัว · ชื่อฟังก์ชัน/ฟิลด์ทั้ง 2 ฝั่ง) |
+| `tsc --noEmit` | exit 0 |
+
+#### แก้บั๊กที่เจอจากโปรบรอบแรก — cache คืนผลลัพธ์เก่า
+
+โปรบรอบ 17 รอบแรกเจออาการ: sub-agent แก้ `src/calc.js` สำเร็จ แต่รอบถัดไป `file_read` ได้เนื้อ**เก่า** (เพราะ cache เก็บผลลัพธ์ทั้ง run และไม่มีการล้าง) → sub วนแก้จนเตะ maxSteps 5 · main วนจนเตะ maxSteps 20 (~87k token) และไม่มีทางตรวจงาน
+
+แก้โดย:
+1. **cache เฉพาะ tool ที่อ่านอย่างเดียว** — `READ_ONLY_TOOLS` 8 ตัว (`file_read`, `file_grep`, `file_list`, `web_search`, `web_fetch`, `calculator`, `js_eval`, `memory_recall`) — Rust `tools.rs::is_read_only_tool` ↔ JS `research-agent.js::isReadOnlyTool`
+2. **tool ที่เปลี่ยน state ไม่ถูก cache + ล้าง cache เดิมทิ้งทุก step** (`file_edit`, `file_write`, `run_command`, `research_subagent`, `task_verify`, `save_plan`, …) — Rust `agent/mod.rs` (`cache.clear()`) ↔ JS (`ctx.cache.clear()`)
+3. ผลข้างเคียงที่ดีขึ้น: `task_verify` ซ้ำด้วย args เดิมจะรันจริงทุกครั้ง (เดิมโดน cache → สถานะงานไม่อัปเดต) และ `file_edit` ซ้ำจะได้ error จริง (เดิมโดน cache → ทำงานเงียบ ๆ ไม่ได้แก้)
+
+#### โปรบกลไกบนแอปจริง (`desktop/tools/probe-delegate.mjs`)
+
+| สัญญาณ | ผล |
+|---|---|
+| delegated / spawn | ✅ `🧩 delegated d1 · scope=[src/calc.js] · accept=[file:src/calc.js contains: return a + b;]` |
+| checkpoint | ✅ `🔒 checkpoint (1 file) ก่อน file_edit` (sub แก้ `src/calc.js`) |
+| ชั้นเครื่องตรวจ | ✅ `✅ verify d1 ผ่าน (เครื่องตรวจ): file:src/calc.js contains:return a + b;` |
+| **auto-revert** | ✅ `↩️ verify d1 ไม่ผ่าน → ย้อนกลับ 1 ไฟล์: src/calc.js` → ไฟล์กลับเป็นต้นฉบับ `return a - b;` (`reverted=true`, `stillBrokenFix=false`) |
+| **escalate + re-plan gate** | ✅ `🚨 verify d1 escalate` → `🔁 re-plan: งานที่ escalate ต้องระบุแผนใหม่: d1` → คำตอบสุดท้ายมีหัวข้อ 'ต่างจากแผน:' |
+| ไม่วน / ไม่กิน token เปล่า | ✅ `editLoop=0` · ไม่มี `↻ cached` · จบใน 6 step (~23.6k token) |
+| scope | ✅ 0 scope violation |
+
+> โปรบรอบแรก (ก่อนแก้ cache): sub ค้างที่ maxSteps 5 · main ค้างที่ maxSteps 20 (~87k token) เพราะ `file_read` ได้เนื้อเก่าจาก cache → แก้ cache แล้ว build ใหม่ → โปรบรอบสองผ่านครบทุกสัญญาณ
+
 ## 10. คำสั่งที่ใช้ตรวจงาน (copy-ready)
 
 ```powershell

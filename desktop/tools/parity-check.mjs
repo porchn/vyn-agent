@@ -367,6 +367,69 @@ for (const [name, lit] of [
   else fail(name, "rust=" + inR + " js=" + inJ);
 }
 
+// (ง4) รอบ #17: auto-revert เมื่อ verify ไม่ผ่าน + re-plan gate
+for (const [name, lit] of [
+  ["รอบ 17: log ย้อนกลับ", "↩️ verify "],
+  ["รอบ 17: ย้อนกลับแล้ว", "ย้อนกลับแล้ว "],
+  ["รอบ 17: ย้อนกลับไม่ได้", "ย้อนกลับไม่ได้ (ไม่มี checkpoint)"],
+  ["รอบ 17: escalate แจ้งว่าไม่ได้ย้อนกลับ", "ไฟล์ที่งานนี้แตะยังอยู่ ไม่ได้ย้อนกลับ"],
+  ["รอบ 17: log re-plan", "🔁 re-plan: งานที่ escalate ต้องระบุแผนใหม่: "],
+  ["รอบ 17: ข้อความบังคับ re-plan", "มีงานที่ไม่ผ่านและต้องปรับแผน: "],
+  ["รอบ 17: re-plan ต้องอยู่ในคำตอบ", "ต้องระบุในคำตอบสุดท้ายว่าจะปรับแผนอย่างไร"],
+]) {
+  const inR = (rustMod + rustExec + rustDelegate + rustCkpt).includes(lit);
+  const inJ = jsAgent.includes(lit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
+}
+// prompt รอบ #17 (อยู่ใน prompt.rs / research-agent.js)
+for (const [name, lit] of [
+  ["รอบ 17: prompt ไฟล์ใหม่ถูกลบ", "ไฟล์ที่สร้างใหม่จะถูกลบ"],
+  ["รอบ 17: prompt escalate คงไฟล์ไว้", "escalate = ปิดงานและคงไฟล์ไว้"],
+  ["รอบ 17: prompt สั่งใหม่หลังย้อนกลับ", "ระบบย้อนกลับไฟล์ที่งานนั้นแตะให้เอง"],
+]) {
+  const inR = rustPrompt.includes(lit);
+  const inJ = jsAgent.includes(lit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
+}
+for (const [name, re, jre] of [
+  ["MAX_REPLAN_HITS", /pub const MAX_REPLAN_HITS: u32 = (\d+);/, /const MAX_REPLAN_HITS = (\d+);/],
+]) {
+  const a = num(re, rustMod);
+  const b = num(jre, jsAgent);
+  if (a !== null && b !== null && a === b) ok("const: " + name + " = " + a);
+  else fail("const: " + name, "rust=" + a + " js=" + b);
+}
+// ชื่อฟังก์ชัน/ฟิลด์ ต่างฝั่งกันได้ แต่ต้องมีทั้งคู่
+for (const [name, rLit, jLit, rSrc, jSrc] of [
+  ["rust: restore_many (ย้อนกลับหลาย checkpoint)", "pub fn restore_many(", "function revertCheckpoints(", rustCkpt, jsAgent],
+  ["rust: Delegated เก็บ checkpoint ทุกอัน", "pub ckpt_ids: Vec<String>,", "entry.checkpoints = ckptIds", rustMod + rustDelegate, jsAgent],
+]) {
+  const inR = rSrc.includes(rLit);
+  const inJ = jSrc.includes(jLit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
+}
+
+// (ง5) รอบ #17: cache เฉพาะ tool ที่อ่านอย่างเดียว (กัน agent อ่านไฟล์เก่าแล้ววนจนเตะ maxSteps)
+for (const [name, rLit, rSrc, jLit, jSrc] of [
+  ["รอบ 17: รายชื่อ tool อ่านอย่างเดียว", "pub const READ_ONLY_TOOLS: &[&str] = &[", rustTools, "const READ_ONLY_TOOLS = [", jsAgent],
+  ["รอบ 17: ตัดสินว่า cache ได้ไหม", "pub fn is_read_only_tool(", rustTools, "function isReadOnlyTool(", jsAgent],
+  ["รอบ 17: ล้าง cache เมื่อมีการแก้ state", "cache.clear()", rustMod, "ctx.cache.clear()", jsAgent],
+]) {
+  const inR = rSrc.includes(rLit);
+  const inJ = jSrc.includes(jLit);
+  if (inR && inJ) ok(name);
+  else fail(name, "rust=" + inR + " js=" + inJ);
+}
+// รายชื่อ tool ที่อ่านอย่างเดียว ต้องตรงกันทุกตัว
+const rustRO = [...rustTools.match(/pub const READ_ONLY_TOOLS: &\[&str\] = &\[([\s\S]*?)\];/)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+const jsRO = [...jsAgent.match(/const READ_ONLY_TOOLS = \[([\s\S]*?)\];/)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+if (rustRO.length && rustRO.length === jsRO.length && rustRO.every((x, i) => x === jsRO[i]))
+  ok("รอบ 17: READ_ONLY_TOOLS ตรงกัน (" + rustRO.length + " tool)");
+else fail("รอบ 17: READ_ONLY_TOOLS", "rust=" + rustRO.join(",") + " js=" + jsRO.join(","));
+
 // (จ) ค่าคงที่ของ delegation ต้องตรงกัน
 for (const [name, re, jre] of [
   ["MAX_TASKS_PER_ROUND", /pub const MAX_TASKS_PER_ROUND: usize = (\d+);/, /const MAX_TASKS_PER_ROUND = (\d+);/],

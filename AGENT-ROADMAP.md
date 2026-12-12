@@ -180,6 +180,18 @@ Implementation (ตามแผนที่ user อนุมัติ "ทำ�
 
 **เฟส 2 ที่เหลือ (รออนุมัติ):** มอบงานขนานจริง · auto-revert เมื่อไม่ผ่าน (ตอนนี้ checkpoint รองรับไฟล์ที่ถูกสร้างใหม่แล้ว) · `delegate_tasks` เต็มรูปแบบ · retry cap 2 · โมเดลคู่งานแยกเป็น dropdown · เกณฑ์วัดคุณภาพ F1–F3 เป็นเกณฑ์ CI
 
+## 15. ↩️ เฟส 2 — auto-revert เมื่อ verify ไม่ผ่าน + re-plan gate (รอบ 17) — ✅ (2026-12-11)
+- [x] 🧱 เก็บ checkpoint **ทุกอัน** ของงานย่อย (`Delegated.ckpt_ids` / `entry.checkpoints`) — เดิมเก็บแค่ตัวแรก (ย้อนกลับได้ไม่ครบ)
+- [x] ↩️ `task_verify{fail}` → **ย้อนกลับอัตโนมัติ** (`checkpoint::restore_many` / `revertCheckpoints` — ย้อนเวลาย้อนหลับ) → ไฟล์ที่ sub แก้กลับเป็นเดิม · ไฟล์ที่ถูกสร้างใหม่ถูกลบทิ้ง (ใช้ฟิลด์ `created` จากรอบ 16)
+- [x] 🔁 **re-plan gate**: งานที่ escalate → บังคับให้ main ระบุแผนใหม่ในคำตอบสุดท้าย (หัวข้อ 'ต่างจากแผน:') ก่อนจบรอบ
+- [x] 🧠 prompt: `DELEGATE_RULES` บอก main ว่างานที่ไม่ผ่านถูกย้อนกลับแล้ว (สั่งใหม่ได้เลย) + escalate = คงไฟล์ไว้ (ไม่ได้ย้อนกลับ)
+- [x] 🐛 **แก้บั๊กที่โปรบเจอ**: cache เดิมคืนผลลัพธ์เก่าตลอด run → หลัง `file_edit`/`มอบงานย่อย` แล้ว `file_read` ยังได้เนื้อเก่า → agent วนแก้ผิดจนเตะ maxSteps (โปรบรอบ 17 รอบแรก: sub ค้างที่ maxSteps 5, main ค้างที่ maxSteps 20, กิน ~87k token) → **cache เฉพาะ tool ที่อ่านอย่างเดียว** (`READ_ONLY_TOOLS` 8 ตัว) + ล้าง cache ทั้งหมดทุกครั้งที่มีการเปลี่ยน state
+- [x] 🧪 เทส: cargo **179** (+2 เคส `task_verify_fail_reverts_task_files` · `only_read_only_tools_are_cacheable`) · JS 13 ชุด (test-tier1 5e/5f/5g · test-mock A4 + **E1–E3**: อ่านไฟล์หลังแก้ต้องได้เนื้อใหม่ ไม่ใช่ของที่ cache ไว้) · parity +17 จุด · `tsc --noEmit` exit 0
+- [x] 🔬 โปรบจริงบนแอป (`desktop/tools/probe-delegate.mjs`): **รอบแรกเจอบั๊ก cache** (ด้านบน) → แก้ + build ใหม่ → **โปรบรอบสองผ่านครบทุกสัญญาณ**: `🧩 delegated d1 · scope=[src/calc.js] · accept=[file:src/calc.js contains: return a + b;]` → sub แก้ไฟล์ (`🔒 checkpoint (1 file) ก่อน file_edit`) → ชั้นเครื่องตรวจผ่าน → main เรียก `task_verify{id:d1,result:fail}` → **`↩️ verify d1 ไม่ผ่าน → ย้อนกลับ 1 ไฟล์: src/calc.js`** → ไฟล์กลับเป็นต้นฉบับ (`return a - b;`) → `task_verify{escalate}` → **`🔁 re-plan: งานที่ escalate ต้องระบุแผนใหม่: d1`** → คำตอบสุดท้ายมีหัวข้อ 'ต่างจากแผน:' · สัญญาณ: reverted ✅ revertLogged ✅ replan ✅ stillBrokenFix=false · editLoop=0 · 0 scope violation · จบใน 6 step (~23.6k token)
+- [x] 🧹 คืนสถานะผู้ใช้หลังเทสต์ (`desktop/tools/restore-user-state.mjs`) → แชท/workspace ที่สคริปต์สร้างถูกลบ · settings เดิม
+
+**เฟส 2 ที่เหลือ (รออนุมัติ):** มอบงานขนานจริง · `delegate_tasks` เต็มรูปแบบ · retry cap 2 · โมเดลคู่งานแยกเป็น dropdown · เกณฑ์วัดคุณภาพ F1–F3 เป็นเกณฑ์ CI
+
 ---
 **ลำดับทำที่แนะนำ:** ~~วงจร 1 MVP → เทส mock → ให้ user ทดสอบจริง → วงจร 2 → Code Mode → วงจร 3~~ **ครบทั้ง 3 วงจรแล้ว (v14)** — วงจรต่อไป:
 **กติกากลาง:** ทุก feature ใหม่ต้องตอบได้ว่า "ช่วยโมเดลธรรมดาเก่งขึ้นได้อย่างไร และกิน token เพิ่มเท่าไหร่"

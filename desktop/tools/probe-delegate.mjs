@@ -140,11 +140,18 @@ const sid = await evaluate(`
 console.log("แชท:", sid);
 
 // บันทึก id ที่สคริปต์สร้าง (ไว้ให้ restore-user-state.mjs ลบทิ้งแน่นอน ถ้า probe ล้มก่อนลบเสร็จ)
+// รอบ #17: บันทึก "ทุกแชท" ที่อยู่ใน workspace ของ probe (ไม่ใช่แค่อันที่ startChatInWorkspace คืนมา)
+// — เพราะการเพิ่ม workspace อาจทำให้แอปสร้างแชทว่างแชทละอันโดยอัตโนมัติ
 const idsFile = path.join(ROOT, "desktop", "tools", "probe-ids.json");
 let known = { wsIds: [], sIds: [] };
 try { known = JSON.parse(readFileSync(idsFile, "utf8")); } catch { /* ไม่มีไฟล์ = ครั้งแรก */ }
 if (wsId && !known.wsIds.includes(wsId)) known.wsIds.push(wsId);
 if (sid && !known.sIds.includes(sid)) known.sIds.push(sid);
+const allProbeSessions = await evaluate(`
+  const st = window.__thaiStore.getSnapshot();
+  return (st.sessions ?? []).filter(s => s.workspaceId === ${JSON.stringify(wsId)}).map(s => s.id);
+`);
+for (const s of allProbeSessions || []) if (!known.sIds.includes(s)) known.sIds.push(s);
 writeFileSync(idsFile, JSON.stringify(known, null, 2), "utf8");
 
 await evaluate(`
@@ -196,6 +203,20 @@ const marks = {
   // รอบ #16: sub-agent สร้างไฟล์ใหม่ใน scope ได้
   fileCreated: existsSync(createdFile),
   fileWriteUsed: /file_write|Saved \d+ chars/.test(logText),
+  // รอบ #17: auto-revert — ไฟล์ที่งานล้มเหลวแตะต้องถูกย้อนกลับ (ต้นฉบับ = return a - b)
+  reverted: existsSync(path.join(FIXTURE_DIR, "src", "calc.js"))
+    ? /return a - b;/.test(readFileSync(path.join(FIXTURE_DIR, "src", "calc.js"), "utf8"))
+    : null,
+  stillBrokenFix: existsSync(path.join(FIXTURE_DIR, "src", "calc.js"))
+    ? /return a \+ b;/.test(readFileSync(path.join(FIXTURE_DIR, "src", "calc.js"), "utf8"))
+    : null,
+  revertLogged: /↩️ verify/.test(logText),
+  // รอบ #17: re-plan gate (บังคับให้ main ระบุแผนใหม่หลัง escalate)
+  replan: /🔁 re-plan/.test(logText),
+  // รอบ #17: กัน agent วนแก้ผิดเพราะอ่านไฟล์เก่า (cache เก่า) — นับ error "oldString not found"
+  editLoop: (logText.match(/oldString not found/g) || []).length,
+  // รอบ #17: cache ต้องถูกล้างเมื่อมีการแก้ไฟล์/มอบงานย่อย
+  cacheHit: /↻ cached/.test(logText),
 };
 console.log("\n===== สัญญาณ =====");
 console.log(JSON.stringify(marks, null, 2));
@@ -205,18 +226,24 @@ if (existsSync(createdFile)) {
   console.log(readFileSync(createdFile, "utf8").slice(0, 500));
 }
 
-// cleanup
+// cleanup — ลบทุกแชทใน workspace ของ probe (ไม่ใช่แค่อันที่รู้ id) แล้วค่อยลบ workspace
 const cleanup = await evaluate(`
   window.confirm = () => true;
-  const it = [...document.querySelectorAll('.session-item')].find(i => (i.getAttribute('data-sid')||'') === ${JSON.stringify(sid)});
-  if (it) { const del = it.querySelector('.icon[title="ลบ"]'); if (del) { del.click(); await new Promise(r => setTimeout(r, 900)); } }
-  if ((window.__thaiStore.getSnapshot().sessions ?? []).some(x => x.id === ${JSON.stringify(sid)})) {
-    try { window.__thaiStore.deleteSession(${JSON.stringify(sid)}); } catch {}
-  }
+  const wsId = ${JSON.stringify(wsId)};
+  const del = async (sid) => {
+    const it = [...document.querySelectorAll('.session-item')].find(i => (i.getAttribute('data-sid')||'') === sid);
+    if (it) { const b = it.querySelector('.icon[title="ลบ"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 900)); } }
+    if ((window.__thaiStore.getSnapshot().sessions ?? []).some(x => x.id === sid)) {
+      try { window.__thaiStore.deleteSession(sid); } catch {}
+    }
+  };
+  const ids = (window.__thaiStore.getSnapshot().sessions ?? []).filter(s => s.workspaceId === wsId).map(s => s.id);
+  for (const id of ids) await del(id);
   await new Promise(r => setTimeout(r, 900));
-  return { still: (window.__thaiStore.getSnapshot().sessions ?? []).some(x => x.id === ${JSON.stringify(sid)}) };
+  const left = (window.__thaiStore.getSnapshot().sessions ?? []).filter(s => s.workspaceId === wsId).map(s => s.id);
+  return { deleted: ids, left };
 `);
-console.log("ลบแชททดสอบ:", cleanup?.still ? "ยังค้าง (restore-user-state.mjs จะลบต่อ)" : "สำเร็จ");
+console.log("ลบแชททดสอบ:", cleanup?.left?.length ? `ยังค้าง ${cleanup.left.join(",")} (restore-user-state.mjs จะลบต่อ)` : "สำเร็จ");
 if (wsId) {
   await evaluate(
     `return await window.__TAURI_INTERNALS__.invoke("remove_workspace", { id: ${JSON.stringify(wsId)} }).then(() => "ok").catch(e => "err:" + e);`,
@@ -235,8 +262,10 @@ await evaluate(
   })});`,
 );
 await sleep(1200); // ให้แอปเขียนไฟล์ state ลงดิสก์เสร็จก่อนปิด
-if (!cleanup?.still) {
-  known.sIds = known.sIds.filter((x) => x !== sid);
+// รอบ #17: ลบ id ออกจากไฟล์ก็ต่อเมื่อ "ไม่มีแชทค้าง" ใน workspace ของ probe เท่านั้น
+// (ถ้ายังค้าง → เก็บ id ไว้ให้ restore-user-state.mjs ลบต่อ)
+if (!cleanup?.left?.length) {
+  known.sIds = known.sIds.filter((x) => !cleanup?.deleted?.includes(x));
   known.wsIds = known.wsIds.filter((x) => x !== wsId);
   writeFileSync(idsFile, JSON.stringify(known, null, 2), "utf8");
 }

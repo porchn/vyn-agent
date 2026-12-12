@@ -57,6 +57,17 @@ const CHROME_SCRIPT = [
   llmResponse("Chrome: WebGPU shipped on Windows/macOS in Chrome 113; Linux has limited support. Reference: example.com/webgpu-chrome."),
 ];
 // Sub-agent Firefox: search â†’ report (à¸•à¸±à¹‰à¸‡à¹ƒà¸ˆà¹„à¸¡à¹ˆ fetch à¹€à¸žà¸·à¹ˆà¸­à¸”à¸¹ path à¹€à¸ªà¸£à¹‡à¸ˆà¸ªà¸±à¹‰à¸™à¹†)
+// Round 17: re-plan gate — main must state the new plan after escalation
+const REPLAN_SCRIPT = [
+  llmResponse("Done: re-planned after escalation.\nPending: none.\nPlan diff: switched to doing it directly."),
+];
+// Round 17: cache probe — read file -> edit file -> read file again (must NOT be stale)
+const CACHE_SCRIPT = [
+  llmResponse(null, [toolCall("file_read", { path: "cache.txt" })]),
+  llmResponse(null, [toolCall("file_edit", { path: "cache.txt", oldString: "v1", newString: "v2" })]),
+  llmResponse(null, [toolCall("file_read", { path: "cache.txt" })]),
+  llmResponse("cache probe done"),
+];
 const FIREFOX_SCRIPT = [
   llmResponse(null, [toolCall("web_search", { query: "WebGPU Firefox support" })]),
   llmResponse("Firefox: WebGPU shipped on Windows; rollout to other platforms ongoing. Reference: example.com/webgpu-firefox."),
@@ -139,6 +150,8 @@ global.fetch = async (url, opts = {}) => {
     }
     let script = null;
     if (/sandbox probe/i.test(lastUser)) script = SANDBOX_SCRIPT;
+    else if (/cache probe/i.test(lastUser)) script = CACHE_SCRIPT; // round 17: cache must not be stale
+    else if (/\[re-plan\]/.test(lastUser)) script = REPLAN_SCRIPT; // round 17: re-plan gate
     else if (/task_verify/.test(lastUser)) script = MAIN_SCRIPT; // round 15: gate asks main to verify delegated tasks
     else if (/Summarize WebGPU support on Chrome and Firefox/.test(lastUser)) script = MAIN_SCRIPT;
     else if (/Research WebGPU support in Chrome/.test(lastUser)) script = CHROME_SCRIPT;
@@ -178,7 +191,7 @@ function check(name, ok, detail) {
   const answer = await agentLoop("Summarize WebGPU support on Chrome and Firefox", {
     depth: 0, noBanner: true, delegate: true,
   });
-  check("A1 final answer à¸¡à¸µà¸ªà¸£à¸¸à¸›", /WebGPU Support Summary/.test(answer || ""), (answer || "").slice(0, 40));
+  check("A1 final answer à¸¡à¸µà¸ªà¸£à¸¸à¸›", /re-planned after escalation/.test(answer || ""), (answer || "").slice(0, 40));
   const briefs = llmRequests
     .map((b) => [...b.messages].reverse().find((m) => m.role === "user")?.content || "")
     .filter((t) => /Research WebGPU support in/.test(t));
@@ -188,6 +201,12 @@ function check(name, ok, detail) {
   // round 15: gate forces main to verify delegated tasks before the round ends
   const gateReqs = llmRequests.filter((b) => (b.messages || []).some((m) => m.role === "user" && /task_verify/.test(String(m.content || ""))));
   check("A3 gate forces main to verify delegated tasks", gateReqs.length >= 1, "gate hits=" + gateReqs.length);
+  // round 17: re-plan gate forces main to state the new plan after escalation
+  const replanReqs = llmRequests.filter((b) => (b.messages || []).some((m) => m.role === "user" && /\[re-plan\]/.test(String(m.content || ""))));
+  check("A4 re-plan gate asks main for the new plan", replanReqs.length >= 1, "replan hits=" + replanReqs.length);
+  // round 17: the main summary was produced before the escalation; the re-plan answer closes the round
+  const anySummary = llmRequests.some((b) => /WebGPU Support Summary/.test(JSON.stringify(b.messages || [])));
+  check("A5 main produced the WebGPU summary before re-plan", anySummary);
 
   // -----------------------------------------------------------------
   console.error("\n--- TEST B: tool error â†’ à¸«à¹ˆà¸­à¸à¸¥à¸±à¸šà¹€à¸‚à¹‰à¸² context â†’ à¹‚à¸¡à¹€à¸”à¸¥à¹à¸à¹‰à¹€à¸­à¸‡ ---");
@@ -257,6 +276,24 @@ function check(name, ok, detail) {
   check("D3 à¸¥à¸´à¸‡à¸à¹Œà¸›à¸à¸•à¸´à¸¢à¸±à¸‡à¸—à¸³à¸‡à¸²à¸™",
     /<a href="https:\/\/example\.com\/a"/.test(md("à¸”à¸¹ [à¸­à¹ˆà¸²à¸™à¸•à¹ˆà¸­](https://example.com/a)")),
     md("à¸”à¸¹ [à¸­à¹ˆà¸²à¸™à¸•à¹ˆà¸­](https://example.com/a)"));
+
+  // -----------------------------------------------------------------
+  console.error("\n--- TEST E: round 17 cache must not serve stale file content ---");
+  const fsE = require("node:fs");
+  const pathE = require("node:path");
+  const osE = require("node:os");
+  const cacheDir = fsE.mkdtempSync(pathE.join(osE.tmpdir(), "ta-cache-"));
+  fsE.writeFileSync(pathE.join(cacheDir, "cache.txt"), "v1\n", "utf8");
+  const reqBefore = llmRequests.length;
+  await agentLoop("cache probe", { depth: 0, noBanner: true, root: cacheDir, mode: "code" });
+  const toolMsgsE = llmRequests.slice(reqBefore).flatMap((b) => (b.messages || []).filter((m) => m.role === "tool").map((m) => String(m.content || "")));
+  const readsE = toolMsgsE.filter((t) => /### FILE cache\.txt/.test(t));
+  // tool message ถูกส่งซ้ำในทุก request → เอาตัวล่าสุด (อ่านครั้งที่สอง)
+  const lastReadE = readsE[readsE.length - 1] || "";
+  check("E1 first file_read sees v1", /v1/.test(readsE[0] || ""), (readsE[0] || "no read").slice(0, 70));
+  check("E2 file_read after edit sees v2 (cache not stale)", /v2/.test(lastReadE) && !/\bv1\b/.test(lastReadE), lastReadE.slice(0, 70));
+  check("E3 file_edit ran for real (file content changed)", fsE.readFileSync(pathE.join(cacheDir, "cache.txt"), "utf8") === "v2\n", fsE.readFileSync(pathE.join(cacheDir, "cache.txt"), "utf8"));
+  try { fsE.rmSync(cacheDir, { recursive: true, force: true }); } catch {}
 
   // -----------------------------------------------------------------
   const failed = results.filter((r) => !r.ok);

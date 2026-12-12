@@ -26,7 +26,7 @@ process.env.AGENT_SKILLS_FILE = path.join(tmp, "skills.json");
 process.env.AGENT_NO_EVALS = "1";
 
 const ra = require("./research-agent.js");
-const { CONFIG, agentLoop, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getTools, loadCkpts, checkpointBefore, diffCheckpoint, restoreCheckpoint, diffText } = ra;
+const { CONFIG, agentLoop, loadAgentsRules, AGENTS_FILE, PLAN_FILE, loadPlan, getTools, loadCkpts, checkpointBefore, diffCheckpoint, restoreCheckpoint, diffText, revertCheckpoints } = ra;
 CONFIG.apiKey = "mock";
 
 // ---- mock world ----
@@ -143,6 +143,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("5c round16 diff of created file shows added lines", diffNew[0].diff.some((l) => l.t === "add" && l.text.includes("hello")));
   restoreCheckpoint(createdRec.id);
   check("5d round16 restore of created file deletes it", !fs.existsSync(path.join(proj, "brand-new.txt")));
+
+  // ---- 5e) round 17: auto-revert - restore the files a failed subtask touched ----
+  const revDir = path.join(proj, "rev");
+  fs.mkdirSync(revDir, { recursive: true });
+  const revFile = path.join(revDir, "r.txt");
+  fs.writeFileSync(revFile, "original\n", "utf8");
+  checkpointBefore("file_edit", { path: "r.txt" }, { depth: 1, runId: "sub", log: () => {}, root: revDir });
+  fs.writeFileSync(revFile, "changed\n", "utf8");
+  const revRec = loadCkpts()[0];
+  const revBack = revertCheckpoints([revRec.id]);
+  check("5e round17 revert restores edited file", revBack.includes("r.txt") && fs.readFileSync(revFile, "utf8") === "original\n", JSON.stringify(revBack));
+
+  // ---- 5f) round 17: file created by the subtask -> revert deletes it ----
+  checkpointBefore("file_write", { path: "brand-new2.txt" }, { depth: 1, runId: "sub", log: () => {}, root: revDir });
+  fs.writeFileSync(path.join(revDir, "brand-new2.txt"), "x\n", "utf8");
+  const revRec2 = loadCkpts()[0];
+  revertCheckpoints([revRec2.id]);
+  check("5f round17 revert deletes newly created file", !fs.existsSync(path.join(revDir, "brand-new2.txt")));
+
+  // ---- 5g) round 17: cache ได้เฉพาะ tool ที่อ่านอย่างเดียว ----
+  check("5g round17 cache policy = read-only tools only",
+    ra.isReadOnlyTool("file_read") && ra.isReadOnlyTool("file_grep") && ra.isReadOnlyTool("file_list") &&
+    !ra.isReadOnlyTool("file_edit") && !ra.isReadOnlyTool("file_write") &&
+    !ra.isReadOnlyTool("run_command") && !ra.isReadOnlyTool("research_subagent") &&
+    !ra.isReadOnlyTool("task_verify"));
 
   const bigA = Array.from({ length: 20 }, (_, i) => "s" + i).join("\n");
   const bigB = "s0\ns1\nCHANGED\n" + Array.from({ length: 16 }, (_, i) => "s" + (3 + i)).join("\n");

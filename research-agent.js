@@ -468,7 +468,8 @@ const DELEGATE_RULES = `
 - scope = ไฟล์ที่อนุญาตให้แตะ (รวมถึงไฟล์ใหม่ที่ต้องสร้าง) · ห้ามให้ 2 งานย่อยแตะไฟล์เดียวกัน
 - accept เขียนเป็นรูปแบบที่ตรวจได้: "file:<path> contains:<text>" | "file:<path> exists" | "file:<path> not-contains:<text>" (ถ้าเขียนเป็นประโยคธรรมดาที่ตรวจไม่ได้ → เครื่องตรวจไม่ได้ → ต้องใช้ token ของ main เอง)
 - หลังได้รายงาน: งานที่ผ่านเกณฑ์เครื่อง ถือว่าผ่านแล้ว ไม่ต้องตรวจซ้ำ · งานที่ไม่ผ่าน → ตรวจเองจาก diff แล้วเรียก task_verify (pass | fail | escalate) พร้อมเหตุผลและหลักฐาน file:line
-- ไม่ผ่าน → สั่งใหม่เฉพาะชิ้นที่พัง (สูงสุด 1 รอบ) พร้อมเหตุผลใน brief → ยังไม่ผ่านให้ escalate แล้วปรับแผน
+- ไม่ผ่าน → ระบบย้อนกลับไฟล์ที่งานนั้นแตะให้เอง (ไฟล์ที่สร้างใหม่จะถูกลบ) → สั่งใหม่เฉพาะชิ้นที่พัง (สูงสุด 1 รอบ) พร้อมเหตุผลใน brief
+- escalate = ปิดงานและคงไฟล์ไว้ (ไม่ได้ย้อนกลับ) → ถ้าจะทำใหม่ให้แก้ทับหรือย้อนกลับเอง
 - คำตอบสุดท้ายต้องมี 3 หัวข้อเสมอ: "เสร็จแล้ว:" / "ยังค้าง:" / "ต่างจากแผน:"`;
 
 // ---- กฎของ sub-agent (คู่งาน) — ต่อท้าย system prompt ของ research
@@ -1931,6 +1932,8 @@ const MAX_SCOPE_FILES = 5;
 const MAX_ACCEPT = 4;
 const MAX_RETRIES = 1;
 const MAX_GATE_HITS = 3;
+// รอบ #17: จำนวนครั้งสูงสุดที่บังคับให้ main ระบุแผนใหม่ก่อนจบรอบ (งานที่ escalate)
+const MAX_REPLAN_HITS = 1;
 
 function normalizeRel(p) {
   return String(p ?? "").replace(/\\/g, "/").trim().replace(/^\.\//, "");
@@ -2044,10 +2047,12 @@ async function runSubagent(task, ctx) {
   // หลักฐานว่า sub แตะไฟล์อะไร (จาก checkpoint ที่เพิ่งถูกสร้าง)
   const after = loadCkpts();
   const changes = [];
+  const ckptIds = []; // รอบ #17: id ของ checkpoint ทุกอัน (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
   for (const rec of after.slice(0, Math.max(0, after.length - before))) {
+    ckptIds.push(rec.id);
     for (const f of rec.files || []) if (!changes.includes(f.rel)) changes.push(f.rel);
   }
-  return { report, changes };
+  return { report, changes, ckptIds };
 }
 
 // จัดการ tool research_subagent — main มอบงานย่อยหนึ่งชิ้น
@@ -2081,7 +2086,7 @@ async function delegateTasks(args, ctx) {
   }
   ctx.log(C.dim, `🧩 delegated ${task.id} · scope=[${task.scope.join(", ")}] · accept=[${task.accept.join(", ")}]`);
 
-  const { report, changes } = await runSubagent(task, ctx);
+  const { report, changes, ckptIds } = await runSubagent(task, ctx);
 
   // ---- ชั้นเครื่องตรวจก่อน (ไม่กินโทเคนของ main) ----
   const machine = runMachineCheck(root, task.accept);
@@ -2094,7 +2099,7 @@ async function delegateTasks(args, ctx) {
   // ผ่านเต็มทุกเกณฑ์ (ไม่เหลือเกณฑ์ที่ต้องให้ main ตัดสิน) → ปิดงานอัตโนมัติ
   const status = hasMachine && failed.length === 0 && semantic.length === 0 ? "passed" : "open";
 
-  const entry = existing || { id: task.id, goal: "", brief: "", accept: [], scope: [], status: "open", retries: 0, checkpoint: null, summary: "", changes: [] };
+  const entry = existing || { id: task.id, goal: "", brief: "", accept: [], scope: [], status: "open", retries: 0, checkpoint: null, checkpoints: [], summary: "", changes: [] };
   entry.goal = task.goal;
   entry.brief = task.brief;
   entry.accept = task.accept;
@@ -2102,6 +2107,9 @@ async function delegateTasks(args, ctx) {
   entry.status = status;
   entry.summary = truncate(report, 1200);
   entry.changes = changes;
+  // รอบ #17: เก็บ checkpoint ทุกอันของงานนี้ (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
+  entry.checkpoints = ckptIds || [];
+  entry.checkpoint = (ckptIds && ckptIds[0]) || null;
   if (existing && existing.retries < MAX_RETRIES) existing.retries += 1;
   if (!existing) list.push(entry);
 
@@ -2122,6 +2130,16 @@ async function delegateTasks(args, ctx) {
 
 // จัดการ tool task_verify — main ปิดงานย่อยที่ตรวจแล้ว
 // ⚠️ parity: คู่กับ task_verify ใน Rust (agent/mod.rs)
+// รอบ #17: `fail` → ย้อนกลับไฟล์ที่งานนั้นแตะ (จาก checkpoint) ก่อนเปิดให้สั่งใหม่
+function revertCheckpoints(ids) {
+  const restored = [];
+  for (const id of [...(ids || [])].reverse()) {
+    let files = [];
+    try { files = restoreCheckpoint(id) || []; } catch { /* ไม่มี checkpoint นี้ = ข้าม */ }
+    for (const f of files) if (!restored.includes(f)) restored.push(f);
+  }
+  return restored;
+}
 function taskVerify(args, ctx) {
   const id = String(args.id ?? "").trim();
   const result = String(args.result ?? "").trim().toLowerCase();
@@ -2139,19 +2157,29 @@ function taskVerify(args, ctx) {
     return `ปิดงาน ${id} แล้ว (ผ่าน)${detail}${ev}`;
   }
   if (result === "fail" || result === "failed") {
+    // รอบ #17: ย้อนกลับไฟล์ที่งานนี้แตะ (ก่อนสั่งใหม่) → งานพังไม่ค้างในโปรเจกต์
+    const reverted = revertCheckpoints(d.checkpoints);
+    let revertNote;
+    if (!reverted.length) {
+      ctx.log(C.yellow, `↩️ verify ${id} ไม่ผ่าน → ไม่มี checkpoint ให้ย้อนกลับ (ต้องแก้เอง)${detail}`);
+      revertNote = "ย้อนกลับไม่ได้ (ไม่มี checkpoint)";
+    } else {
+      ctx.log(C.yellow, `↩️ verify ${id} ไม่ผ่าน → ย้อนกลับ ${reverted.length} ไฟล์: ${reverted.join(", ")}${detail}`);
+      revertNote = `ย้อนกลับแล้ว ${reverted.length} ไฟล์: ${reverted.join(", ")}`;
+    }
     if (d.retries < MAX_RETRIES) {
       d.status = "open";
       ctx.log(C.yellow, `⚠️ verify ${id} ไม่ผ่าน (main ตรวจเอง)${detail} → สั่งใหม่ได้อีก ${MAX_RETRIES - d.retries} ครั้ง`);
-      return `งาน ${id} ไม่ผ่าน${detail}${ev} → สั่งใหม่ได้อีก ${MAX_RETRIES - d.retries} ครั้ง (ใส่เหตุผลใน brief)`;
+      return `งาน ${id} ไม่ผ่าน${detail}${ev} → ${revertNote} · สั่งใหม่ได้อีก ${MAX_RETRIES - d.retries} ครั้ง (ใส่เหตุผลใน brief)`;
     }
     d.status = "escalated";
     ctx.log(C.red, `🚨 verify ${id} ไม่ผ่านและหมดโควตา retry${detail} → escalate`);
-    return `งาน ${id} ไม่ผ่านและหมดโควตา retry${detail}${ev} → escalate: ปรับแผนหรือทำเอง`;
+    return `งาน ${id} ไม่ผ่านและหมดโควตา retry${detail}${ev} → ${revertNote} · escalate: ปรับแผนหรือทำเอง`;
   }
   if (result === "escalate" || result === "escalated") {
     d.status = "escalated";
     ctx.log(C.red, `🚨 verify ${id} escalate${detail} → main ต้องปรับแผน`);
-    return `งาน ${id} escalate${detail}${ev} → ปรับแผนหรือทำเอง`;
+    return `งาน ${id} escalate${detail}${ev} → ปรับแผนหรือทำเอง (ไฟล์ที่งานนี้แตะยังอยู่ ไม่ได้ย้อนกลับ — ถ้าจะทำใหม่ให้แก้ทับ)`;
   }
   return `Error: result ต้องเป็น pass | fail | escalate (ได้ '${result}')`;
 }
@@ -2357,6 +2385,8 @@ async function agentLoopCore(userTask, {
     delegated: [],
     scope: scope || null,
     gateHits: 0,
+    // รอบ #17: จำนวนครั้งที่บังคับให้ main ระบุแผนใหม่ (งานที่ escalate)
+    replanHits: 0,
   };
   LAST_CTX = ctx; // ให้ wrapper (agentLoop) เรียนรู้จาก ctx ของรันนี้ได้แม้ throw กลางทาง
 
@@ -2522,6 +2552,18 @@ async function agentLoopCore(userTask, {
       for (const d of ctx.delegated) if (d.status === "open") d.status = "escalated";
       ctx.log(C.red, `  ⚠️ gate: ตรวจงานค้างเกิน ${MAX_GATE_HITS} ครั้ง → escalate แล้วจบรอบ: ${openTasks.join(", ")}`);
     }
+    // ---- RE-PLAN GATE (รอบ #17): มีงานที่ escalate → บังคับให้ main ระบุแผนใหม่ก่อนจบรอบ ----
+    // ⚠️ parity: คู่กับ re-plan gate ใน Rust (agent/mod.rs)
+    const escalatedTasks = (ctx.delegated || []).filter((d) => d.status === "escalated").map((d) => d.id);
+    if (escalatedTasks.length && ctx.replanHits < MAX_REPLAN_HITS) {
+      ctx.replanHits += 1;
+      ctx.log(C.yellow, `  🔁 re-plan: งานที่ escalate ต้องระบุแผนใหม่: ${escalatedTasks.join(", ")}`);
+      messages.push({
+        role: "user",
+        content: `มีงานที่ไม่ผ่านและต้องปรับแผน: ${escalatedTasks.join(", ")}\n- [re-plan] ต้องระบุในคำตอบสุดท้ายว่าจะปรับแผนอย่างไร (หัวข้อ 'ต่างจากแผน:')`,
+      });
+      continue; // ไม่จบรอบ — ต้องระบุแผนใหม่ก่อน
+    }
     if (!noBanner) {
       ctx.log(C.green, "\n══════════ FINAL ANSWER ══════════\n");
     }
@@ -2686,6 +2728,13 @@ function trimToolResults(messages) {
 // TOOL DISPATCH: เรียกขนานได้ (Promise.all) + dedupe cache ต่อ run
 // เผื่อโมเดลถามซ้ำ query เดิม — cache เลย ไม่เสียค่าใช้จ่าย/เวลา
 // ---------------------------------------------------------------
+// รอบ #17: tool ที่ "อ่านอย่างเดียว" → cache ผลลัพธ์ได้ (ประหยัด token)
+// ทุก tool อื่น (แก้ไฟล์/รันคำสั่ง/มอบงานย่อย/บันทึกแผน) = เปลี่ยน state
+// → ไม่ cache และต้องล้าง cache เดิมทิ้ง (ไม่งั้น agent จะอ่านไฟล์เก่าแล้ววนแก้ผิดจนเตะ maxSteps)
+// — คู่กับ READ_ONLY_TOOLS ใน desktop/src-tauri/src/agent/tools.rs
+const READ_ONLY_TOOLS = ["file_read", "file_grep", "file_list", "web_search", "web_fetch", "calculator", "js_eval", "memory_recall"];
+function isReadOnlyTool(name) { return READ_ONLY_TOOLS.includes(name); }
+
 async function runToolCalls(toolCalls, ctx) {
   const parsed = toolCalls.map((tc) => {
     let args = {};
@@ -2698,10 +2747,10 @@ async function runToolCalls(toolCalls, ctx) {
     const countKey = tc.function.name + "::" + pathForCount;
     const count = (ctx.callCounts.get(countKey) || 0) + 1;
     ctx.callCounts.set(countKey, count);
-    return { tc, args, key: tc.function.name + "::" + JSON.stringify(args), count, pathForCount };
+    return { tc, args, key: tc.function.name + "::" + JSON.stringify(args), count, pathForCount, readOnly: isReadOnlyTool(tc.function.name) };
   });
-  return Promise.all(parsed.map(async ({ tc, args, key, count, pathForCount }) => {
-    if (ctx.cache.has(key)) {
+  const outs = await Promise.all(parsed.map(async ({ tc, args, key, count, pathForCount, readOnly }) => {
+    if (readOnly && ctx.cache.has(key)) {
       ctx.log(C.dim, `  ${ctx.tag}↻ cached (${tc.function.name}) — reused to save cost`);
       const hit = String(ctx.cache.get(key) ?? "");
       return { id: tc.id, result: hit + repeatWarning(tc.function.name, pathForCount, count) };
@@ -2723,10 +2772,14 @@ async function runToolCalls(toolCalls, ctx) {
       if (ctx.errors.length > 8) ctx.errors.shift();
       ctx.log(C.red, `  ${ctx.tag}✗ ${result}`);
     }
-    ctx.cache.set(key, result);
+    // รอบ #17: cache เฉพาะ tool ที่อ่านอย่างเดียว — tool ที่แก้ state ไม่ cache (และล้าง cache เดิม)
+    if (readOnly) ctx.cache.set(key, result);
     ctx.tools[tc.function.name] = (ctx.tools[tc.function.name] || 0) + 1;
     return { id: tc.id, result: String(result) + repeatWarning(tc.function.name, pathForCount, count) };
   }));
+  // รอบ #17: พอมีอะไรไปแก้ไฟล์/มอบงานย่อย → ผลลัพธ์ที่ cache ไว้อาจเก่า → ทิ้งให้อ่านใหม่
+  if (parsed.some((p) => !p.readOnly)) ctx.cache.clear();
+  return outs;
 }
 
 // ---------------------------------------------------------------
@@ -2757,4 +2810,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, loadPlaybookFor, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, loadEvalsFor, evalSummary, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, scopeKey, scopeDir, scopePath, SYSTEM_PROMPT, CODE_SYSTEM_PROMPT, MEMBER_CODE_SYSTEM_PROMPT, TOOL_SPECS, PROJECT_READ_TOOLS, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC, DELEGATE_RULES, SUB_RULES, SUB_SYSTEM_PROMPT, parseAccept, checkScope, runMachineCheck, buildReport, normalizeRel };
+module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, loadPlaybookFor, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, loadEvalsFor, evalSummary, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, scopeKey, scopeDir, scopePath, SYSTEM_PROMPT, CODE_SYSTEM_PROMPT, MEMBER_CODE_SYSTEM_PROMPT, TOOL_SPECS, PROJECT_READ_TOOLS, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC, DELEGATE_RULES, SUB_RULES, SUB_SYSTEM_PROMPT, parseAccept, checkScope, runMachineCheck, buildReport, normalizeRel, revertCheckpoints, READ_ONLY_TOOLS, isReadOnlyTool };

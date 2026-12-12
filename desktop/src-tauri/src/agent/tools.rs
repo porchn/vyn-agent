@@ -255,6 +255,26 @@ pub fn subagent_specs() -> Vec<Value> {
 /// (เหมือน PLAN_EXCLUDE ใน JS)
 const PLAN_EXCLUDE: &[&str] = &["file_write", "file_edit", "run_command", "tool_create"];
 
+/// รอบ #17: tool ที่ "อ่านอย่างเดียว" → cache ผลลัพธ์ได้ (ประหยัด token)
+/// ทุก tool อื่น (แก้ไฟล์/รันคำสั่ง/มอบงานย่อย/บันทึกแผน) = เปลี่ยน state
+/// → ไม่ cache และต้องล้าง cache เดิมทิ้ง (ไม่งั้น agent จะอ่านไฟล์เก่าแล้ววนแก้ผิดจนเตะ maxSteps)
+/// — คู่กับ READ_ONLY_TOOLS ใน research-agent.js
+pub const READ_ONLY_TOOLS: &[&str] = &[
+    "file_read",
+    "file_grep",
+    "file_list",
+    "web_search",
+    "web_fetch",
+    "calculator",
+    "js_eval",
+    "memory_recall",
+];
+
+/// tool นี้อ่านอย่างเดียวหรือไม่ (ใช้ตัดสินว่าจะ cache ผลลัพธ์ไหม)
+pub fn is_read_only_tool(name: &str) -> bool {
+    READ_ONLY_TOOLS.contains(&name)
+}
+
 /// รวม tool ทั้งหมดตามโหมด — เทียบ getTools ใน JS
 ///
 /// progressive disclosure: `skills` ที่ส่งเข้ามาคือ "ชุดที่โหลดเต็มแล้ว" (ตรงกับงาน)
@@ -580,5 +600,26 @@ mod tests {
         let names = built_in_names();
         assert!(names.iter().any(|n| n == "file_list"));
         assert!(names.iter().any(|n| n == "file_grep"));
+    }
+
+    /// รอบ #17: cache ได้เฉพาะ tool ที่อ่านอย่างเดียว
+    /// — tool ที่เปลี่ยน state ต้องไม่ถูก cache (และต้องล้าง cache เดิมทิ้ง)
+    /// ไม่งั้น agent จะอ่านไฟล์เก่าแล้ววนแก้ผิดจนเตะ maxSteps
+    #[test]
+    fn only_read_only_tools_are_cacheable() {
+        for n in ["file_read", "file_grep", "file_list", "web_search", "web_fetch"] {
+            assert!(is_read_only_tool(n), "{n} ควร cache ได้");
+        }
+        for n in [
+            "file_edit",
+            "file_write",
+            "run_command",
+            "research_subagent",
+            "task_verify",
+            "memory_save",
+            "save_plan",
+        ] {
+            assert!(!is_read_only_tool(n), "{n} ไม่ควรถูก cache");
+        }
     }
 }

@@ -428,6 +428,23 @@ pub fn restore_checkpoint(store: &Store, id: &str) -> Result<Vec<String>> {
     Ok(restored)
 }
 
+/// รอบ #17: ย้อนกลับหลาย checkpoint ของงานย่อยชิ้นเดียว
+/// — ย้อนเวลาย้อนหลับ (ใหม่สุดก่อน) เพื่อไม่ให้การคืนค่าทับกันเอง
+/// — คืนรายการไฟล์ที่ถูกคืนค่า (ไฟล์ที่ถูกสร้างใหม่จะถูกลบทิ้ง)
+pub fn restore_many(store: &Store, ids: &[String]) -> Vec<String> {
+    let mut restored = Vec::new();
+    for id in ids.iter().rev() {
+        if let Ok(files) = restore_checkpoint(store, id) {
+            for f in files {
+                if !restored.contains(&f) {
+                    restored.push(f);
+                }
+            }
+        }
+    }
+    restored
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

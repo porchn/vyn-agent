@@ -37,6 +37,9 @@ pub const MAX_SUBAGENT_DEPTH: u32 = 1;
 /// จำนวนครั้งสูงสุดที่ gate บังคับให้ main ตรวจงานที่มอบหมดก่อนจบรอบ (กันวนไม่จบ)
 pub const MAX_GATE_HITS: u32 = 3;
 
+/// รอบ #17: จำนวนครั้งสูงสุดที่บังคับให้ main ระบุแผนใหม่ก่อนจบรอบ (งานที่ escalate)
+pub const MAX_REPLAN_HITS: u32 = 1;
+
 /// เหตุการณ์ที่ส่งไป UI — ชื่อ type ตรงกับ SSE ของเวอร์ชัน JS
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "kebab-case")]
@@ -404,6 +407,8 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let live_specs = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
     // รอบ #15: จำนวนครั้งที่ gate บังคับให้ตรวจงานที่มอบหมด (กันวนไม่จบ)
     let mut gate_hits: u32 = 0;
+    // รอบ #17: จำนวนครั้งที่บังคับให้ main ระบุแผนใหม่ (งาน escalate → ต้อง re-plan)
+    let mut replan_hits: u32 = 0;
 
     for step in 1..=opts.max_steps {
         steps_used = step as u32;
@@ -644,6 +649,31 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             ));
         }
 
+        // ---- RE-PLAN GATE (รอบ #17): มีงานที่ escalate → บังคับให้ main ระบุแผนใหม่ก่อนจบรอบ ----
+        // (งานที่ verify ไม่ผ่านแล้วหมดโควตา/ถูก escalate → ต้องบอกผู้ใช้ว่าจะปรับแผนอย่างไร)
+        let escalated: Vec<String> = {
+            let list = opts.delegated.lock();
+            list.iter()
+                .filter(|d| d.status == delegate::VerifyStatus::Escalated)
+                .map(|d| d.id.clone())
+                .collect()
+        };
+        if !escalated.is_empty() && replan_hits < MAX_REPLAN_HITS {
+            replan_hits += 1;
+            log(format!(
+                "  🔁 re-plan: งานที่ escalate ต้องระบุแผนใหม่: {}",
+                escalated.join(", ")
+            ));
+            messages.push(json!({
+                "role": "user",
+                "content": format!(
+                    "มีงานที่ไม่ผ่านและต้องปรับแผน: {}\n- [re-plan] ต้องระบุในคำตอบสุดท้ายว่าจะปรับแผนอย่างไร (หัวข้อ 'ต่างจากแผน:')",
+                    escalated.join(", ")
+                )
+            }));
+            continue; // ไม่จบรอบ — ต้องระบุแผนใหม่ก่อน
+        }
+
         // ---- โมเดลตอบจบ ----
         if !opts.no_banner {
             log("══════════ FINAL ANSWER ══════════".to_string());
@@ -838,8 +868,11 @@ async fn run_tool_calls(
         *cnt += 1;
         let count = *cnt;
 
-        // dedupe: เคยเรียกเดียวกันใน run นี้ → ใช้ผลเดิม
-        let cached = cache.get(&key).cloned();
+        // ---- dedupe: เคยเรียกเดียวกันใน run นี้ → ใช้ผลเดิม (เฉพาะ tool ที่อ่านอย่างเดียว) ----
+        // รอบ #17: tool ที่เปลี่ยน state (file_edit/file_write/run_command/มอบงานย่อย) → ไม่ cache
+        // และต้องล้าง cache เดิมทิ้ง (ไม่งั้น agent จะอ่านไฟล์เก่าแล้ววนแก้ผิดจนเตะ maxSteps)
+        let read_only = tools::is_read_only_tool(&tc.function.name);
+        let cached = if read_only { cache.get(&key).cloned() } else { None };
         if cached.is_some() {
             emit(AgentEvent::Log(format!(
                 "  ↻ cached ({}) — reused to save cost",
@@ -893,7 +926,7 @@ async fn run_tool_calls(
                         });
                     }
                     if name == "task_verify" {
-                        let r = task_verify(&args, opts, &emit2);
+                        let r = task_verify(&args, &ctx.store, opts, &emit2);
                         return Some(ToolResult {
                             id,
                             result: r,
@@ -947,6 +980,7 @@ async fn run_tool_calls(
     let results = futures_util::future::join_all(futs).await;
 
     let mut out = Vec::new();
+    let mut dirty_cache = false; // รอบ #17: มี tool ที่เปลี่ยน state → ล้าง cache เดิมทิ้ง
     for (i, r) in results.into_iter().enumerate() {
         let Some(r) = r else { continue };
         // cache + error accounting
@@ -965,13 +999,22 @@ async fn run_tool_calls(
                 errors.remove(0);
             }
         }
-        cache.insert(key, r.result.clone());
+        // รอบ #17: cache เฉพาะ tool ที่อ่านอย่างเดียว — tool ที่แก้ state ไม่ cache (และล้าง cache เดิม)
+        if tools::is_read_only_tool(&tc.function.name) {
+            cache.insert(key, r.result.clone());
+        } else {
+            dirty_cache = true;
+        }
         *tools_used.entry(tc.function.name.clone()).or_insert(0) += 1;
         let mut r = r;
         if !r.warn.is_empty() {
             r.result.push_str(&r.warn);
         }
         out.push(r);
+    }
+    // รอบ #17: พอมีอะไรไปแก้ไฟล์/มอบงานย่อย → ผลลัพธ์ที่ cache ไว้อาจเก่า → ทิ้งให้อ่านใหม่
+    if dirty_cache {
+        cache.clear();
     }
     out
 }
@@ -1328,6 +1371,8 @@ async fn delegate_tasks(
                 d.accept = task.accept.clone();
                 d.status = status;
                 d.summary = exec::truncate(&report, 1200);
+                // รอบ #17: เก็บ checkpoint ทุกอันของงานนี้ (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
+                d.ckpt_ids = ckpts.clone();
                 if d.checkpoint.is_none() {
                     d.checkpoint = ckpts.first().cloned();
                 }
@@ -1341,6 +1386,7 @@ async fn delegate_tasks(
                 d.brief = task.brief.clone();
                 d.status = status;
                 d.summary = exec::truncate(&report, 1200);
+                d.ckpt_ids = ckpts.clone();
                 d.checkpoint = ckpts.first().cloned();
                 list.push(d);
             }
@@ -1385,7 +1431,8 @@ async fn delegate_tasks(
 }
 
 /// จัดการ tool `task_verify` — main ปิดงานย่อยที่ตรวจแล้ว
-fn task_verify(args: &Value, opts: &RunOptions, emit: &EventSink) -> String {
+/// รอบ #17: `fail` → ย้อนกลับไฟล์ที่งานนั้นแตะ (จาก checkpoint) ก่อนเปิดให้สั่งใหม่
+fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink) -> String {
     let id = args
         .get("id")
         .and_then(|v| v.as_str())
@@ -1446,6 +1493,23 @@ fn task_verify(args: &Value, opts: &RunOptions, emit: &EventSink) -> String {
             format!("ปิดงาน {} แล้ว (ผ่าน){detail}{ev}", d.id)
         }
         "fail" | "failed" => {
+            // รอบ #17: ย้อนกลับไฟล์ที่งานนี้แตะ (ก่อนสั่งใหม่) → งานพังไม่ค้างในโปรเจกต์
+            let reverted = checkpoint::restore_many(store, &d.ckpt_ids);
+            let revert_note = if reverted.is_empty() {
+                emit(AgentEvent::Log(format!(
+                    "↩️ verify {} ไม่ผ่าน → ไม่มี checkpoint ให้ย้อนกลับ (ต้องแก้เอง){detail}",
+                    d.id
+                )));
+                "ย้อนกลับไม่ได้ (ไม่มี checkpoint)".to_string()
+            } else {
+                emit(AgentEvent::Log(format!(
+                    "↩️ verify {} ไม่ผ่าน → ย้อนกลับ {} ไฟล์: {}{detail}",
+                    d.id,
+                    reverted.len(),
+                    reverted.join(", ")
+                )));
+                format!("ย้อนกลับแล้ว {} ไฟล์: {}", reverted.len(), reverted.join(", "))
+            };
             if d.retries < delegate::MAX_RETRIES {
                 d.status = delegate::VerifyStatus::Open;
                 emit(AgentEvent::Log(format!(
@@ -1454,7 +1518,7 @@ fn task_verify(args: &Value, opts: &RunOptions, emit: &EventSink) -> String {
                     delegate::MAX_RETRIES - d.retries
                 )));
                 format!(
-                    "งาน {} ไม่ผ่าน{detail}{ev} → สั่งใหม่ได้อีก {} ครั้ง (ใส่เหตุผลใน brief)",
+                    "งาน {} ไม่ผ่าน{detail}{ev} → {revert_note} · สั่งใหม่ได้อีก {} ครั้ง (ใส่เหตุผลใน brief)",
                     d.id,
                     delegate::MAX_RETRIES - d.retries
                 )
@@ -1465,7 +1529,7 @@ fn task_verify(args: &Value, opts: &RunOptions, emit: &EventSink) -> String {
                     d.id
                 )));
                 format!(
-                    "งาน {} ไม่ผ่านและหมดโควตา retry{detail}{ev} → escalate: ปรับแผนหรือทำเอง",
+                    "งาน {} ไม่ผ่านและหมดโควตา retry{detail}{ev} → {revert_note} · escalate: ปรับแผนหรือทำเอง",
                     d.id
                 )
             }
@@ -1476,7 +1540,10 @@ fn task_verify(args: &Value, opts: &RunOptions, emit: &EventSink) -> String {
                 "🚨 verify {} escalate{detail} → main ต้องปรับแผน",
                 d.id
             )));
-            format!("งาน {} escalate{detail}{ev} → ปรับแผนหรือทำเอง", d.id)
+            format!(
+                "งาน {} escalate{detail}{ev} → ปรับแผนหรือทำเอง (ไฟล์ที่งานนี้แตะยังอยู่ ไม่ได้ย้อนกลับ — ถ้าจะทำใหม่ให้แก้ทับ)",
+                d.id
+            )
         }
         _ => format!("Error: result ต้องเป็น pass | fail | escalate (ได้ '{result}')"),
     }
@@ -1543,10 +1610,14 @@ mod tests {
         opts.delegated.lock().push(d.clone());
 
         let emit: EventSink = Arc::new(|_| {});
+        let store = Store::new(
+            std::env::temp_dir().join(format!("ta-r17-verify-{}", std::process::id())),
+        );
 
         // pass
         let r = task_verify(
             &json!({"id":"t1","result":"pass","reason":"ดีแล้ว","evidence":["a.rs:1"]}),
+            &store,
             &opts,
             &emit,
         );
@@ -1559,7 +1630,7 @@ mod tests {
         // fail (ยัง retry ได้)
         d.status = delegate::VerifyStatus::Open;
         opts.delegated.lock()[0].status = delegate::VerifyStatus::Open;
-        let r = task_verify(&json!({"id":"t1","result":"fail"}), &opts, &emit);
+        let r = task_verify(&json!({"id":"t1","result":"fail"}), &store, &opts, &emit);
         assert!(r.contains("สั่งใหม่ได้อีก"), "{r}");
         assert_eq!(
             opts.delegated.lock()[0].status,
@@ -1567,7 +1638,7 @@ mod tests {
         );
 
         // escalate
-        let r = task_verify(&json!({"id":"t1","result":"escalate"}), &opts, &emit);
+        let r = task_verify(&json!({"id":"t1","result":"escalate"}), &store, &opts, &emit);
         assert!(r.contains("escalate"), "{r}");
         assert_eq!(
             opts.delegated.lock()[0].status,
@@ -1575,11 +1646,56 @@ mod tests {
         );
 
         // id ไม่มีจริง → error
-        let r = task_verify(&json!({"id":"zz","result":"pass"}), &opts, &emit);
+        let r = task_verify(&json!({"id":"zz","result":"pass"}), &store, &opts, &emit);
         assert!(r.starts_with("Error:"), "{r}");
 
         // result ผิดรูป → error
-        let r = task_verify(&json!({"id":"t1","result":"maybe"}), &opts, &emit);
+        let r = task_verify(&json!({"id":"t1","result":"maybe"}), &store, &opts, &emit);
         assert!(r.starts_with("Error:"), "{r}");
+    }
+
+    /// รอบ #17: verify ไม่ผ่าน → ย้อนกลับไฟล์ที่งานย่อยแตะ (ไฟล์ที่ถูกสร้างใหม่ถูกลบทิ้ง)
+    #[test]
+    fn task_verify_fail_reverts_task_files() {
+        let dir = std::env::temp_dir().join(format!("ta-r17-revert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("proj")).unwrap();
+        let store = Store::new(dir.join("state"));
+        let root = dir.join("proj");
+
+        // ไฟล์เดิม (checkpoint ถูกสร้างก่อนแก้) + ไฟล์ใหม่ (ยังไม่มีตอนถ่าย snapshot)
+        let file = root.join("a.txt");
+        std::fs::write(&file, "เดิม").unwrap();
+        let rec = checkpoint::checkpoint_before(
+            &store,
+            "file_edit",
+            &json!({"path": "a.txt"}),
+            &root,
+            "run-1",
+        )
+        .expect("checkpoint เดิม");
+        std::fs::write(&file, "แก้แล้ว").unwrap();
+        let new_file = root.join("new.txt");
+        let rec2 = checkpoint::checkpoint_before(
+            &store,
+            "file_write",
+            &json!({"path": "new.txt"}),
+            &root,
+            "run-1",
+        )
+        .expect("checkpoint ไฟล์ใหม่");
+        std::fs::write(&new_file, "ใหม่").unwrap();
+
+        let opts = RunOptions::default();
+        let mut d = delegate::Delegated::new("t1", vec![], vec!["a.txt".into()]);
+        d.ckpt_ids = vec![rec.id.clone(), rec2.id.clone()];
+        opts.delegated.lock().push(d);
+
+        let emit: EventSink = Arc::new(|_| {});
+        let r = task_verify(&json!({"id":"t1","result":"fail"}), &store, &opts, &emit);
+        assert!(r.contains("ย้อนกลับแล้ว"), "{r}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "เดิม");
+        assert!(!new_file.exists(), "ไฟล์ที่ถูกสร้างใหม่ต้องถูกลบทิ้ง");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
