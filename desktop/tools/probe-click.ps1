@@ -4,7 +4,7 @@
 # NOTE: keep this file ASCII-only - PowerShell 5.1 reads .ps1 as ANSI without BOM.
 param(
   [Parameter(Mandatory=$true)][string]$Targets,
-  [string]$Exe = "$env:LOCALAPPDATA\Thai Agentic\thai-agentic.exe",
+  [string]$Exe = "$env:LOCALAPPDATA\Vyn Agent\thai-agentic.exe",
   [string]$OutDir = "D:\Github\thai-agentic\desktop\tools",
   [int]$Wait = 9,
   [int]$Settle = 1200

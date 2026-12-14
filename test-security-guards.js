@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { isPublicAddress, assertPublicHttpUrl, fetchWithPublicRedirects, safePathInRoot } = require("./security-guards.js");
+require("./tests/test-env.js");
 const { getTools } = require("./research-agent.js");
 
 async function main() {

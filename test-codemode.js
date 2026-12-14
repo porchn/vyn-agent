@@ -10,17 +10,10 @@
  *  G) รอบ #16: file_write ใน scope = สร้างไฟล์ใหม่ได้ · นอก scope = scope violation
  * รัน: node test-codemode.js
  */
-process.env.AGENT_EVENTS_FILE = require("node:path").join(require("node:os").tmpdir(), "cm-ev-test.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = require("node:path").join(require("node:os").tmpdir(), "cm-pb-test.jsonl");
+const { project: PROJ } = require("./tests/test-env.js");
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
-process.env.AGENT_PROJECT_DIR = require("node:path").join(require("node:os").tmpdir(), "cm-proj-" + Date.now());
-// รอบ #13 — state ต่อ scope (AGENTS.md/memory/playbook) แยกตามโปรเจค → เก็บไว้ใน tmp
-// ไม่งั้น test จะเขียน projects/<scope>/ ลง repo ตัวจริง
-process.env.AGENT_SCOPE_DIR = require("node:path").join(process.env.AGENT_PROJECT_DIR, "projects");
 const fs = require("node:fs");
-const PROJ = process.env.AGENT_PROJECT_DIR;
-fs.mkdirSync(PROJ, { recursive: true });
 
 // fixture: app.js ที่ bug (ต้องแก้จาก - เป็น + แล้วรันต้องได้ PASS)
 fs.writeFileSync(require("node:path").join(PROJ, "app.js"), `let count = 0;\ncount = count - 1;\ncount = count + 1;\nconsole.log(count === 1 ? "PASS" : "FAIL");\n`, "utf8");
@@ -29,8 +22,6 @@ fs.writeFileSync(require("node:path").join(PROJ, "lib.js"), `// lib: helper for 
 const agent = require("./research-agent.js");
 const { agentLoop, getTools, CONFIG } = agent;
 CONFIG.apiKey = "sk-or-v1-mock-test-key";
-try { fs.unlinkSync(process.env.AGENT_EVENTS_FILE); } catch {}
-try { fs.unlinkSync(process.env.AGENT_PLAYBOOK_FILE); } catch {}
 
 const errors = [];
 const assert = (name, cond) => { console.log((cond ? "PASS" : "FAIL") + " — " + name); if (!cond) errors.push(name); };
@@ -130,7 +121,11 @@ const sysPrompt = (body) => body.messages.find((m) => m.role === "system")?.cont
   }
 
   assert("A1 system prompt code mode มี VERIFICATION GATE", /VERIFICATION GATE/.test(sawSys));
-  assert("A2 คำตอบอ้าง output จริง (PASS)", /PASS/.test(answerA));
+  if (hasDocker) {
+    assert("A2 คำตอบอ้าง output จริง (PASS)", /PASS/.test(answerA));
+  } else {
+    assert("A2 ตรวจไม่ได้ต้องแจ้งข้อจำกัด", /ข้อจำกัดในการตรวจงาน/.test(answerA) && !/PASS/.test(answerA));
+  }
   // ตรวจไฟล์ fixture ถูกแก้จริง
   const after = fs.readFileSync(require("node:path").join(PROJ, "app.js"), "utf8");
   assert("A3 app.js ถูกแก้จริง (มี /* noop — fixed */)", /noop/.test(after) && /fixed/.test(after));

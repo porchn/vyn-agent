@@ -19,6 +19,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { safePathInRoot, fetchWithPublicRedirects } = require("./security-guards.js");
+const { ScopeQueue, checkScope, normalizeScopePath } = require("./task-manager.js");
+const scopeQueue = new ScopeQueue();
+const { TokenBudget, parseTokenBudget, estTok, usageFor, trimToolResults } = require("./token-budget.js");
 const affect = require("./affect.js");
 const affectLlm = require("./affect-llm.js");
 const os = require("node:os");
@@ -42,7 +45,6 @@ const CONFIG = {
   maxHistoryMsgs: 8, // ประวัติดิบคงขนาดสั้น จนกว่าจะเพิ่มระบบสรุปบริบท
   maxHistoryChars: 1200,
   maxHistoryTotalChars: 8000,
-  keepToolResults: 2, // ผล tool N อันล่าสุดเก็บเต็ม — อันเก่ากว่านั้นหั่นสั้น
   trimOldToolChars: 200,
   // ---- memory ----
   memFile: path.join(__dirname, ".agent_memory.json"),
@@ -58,7 +60,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "web_search",
-      description: "Search the web. Use first, then web_fetch the best results.",
+      description: "Web search. Follow links with web_fetch.",
       parameters: {
         type: "object",
         properties: {
@@ -72,7 +74,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "web_fetch",
-      description: "Fetch a URL and return its text (truncated). http/https only.",
+      description: "Read HTTP(S) page text.",
       parameters: {
         type: "object",
         properties: {
@@ -86,7 +88,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "calculator",
-      description: "Evaluate ONE arithmetic expression exactly. Always use this for math.",
+      description: "Evaluate one math expression.",
       parameters: {
         type: "object",
         properties: {
@@ -100,7 +102,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "js_eval",
-      description: "Run short JS offline (5s limit, no fs/network). End with console.log().",
+      description: "Offline JS, 5s, no files/network.",
       parameters: {
         type: "object",
         properties: {
@@ -114,11 +116,11 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "file_write",
-      description: "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope.",
+      description: "Write text. Main: reports/ only. Worker: scope only.",
       parameters: {
         type: "object",
         properties: {
-          path: { type: "string", description: "path inside reports/ (main agent) or inside the delegated scope (sub-agent)" },
+          path: { type: "string", description: "relative path" },
           content: { type: "string" },
         },
         required: ["path", "content"],
@@ -129,7 +131,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "file_read",
-      description: "Read a project file. Large files come back paged: pass offset to continue.",
+      description: "Read file. Page via offset.",
       parameters: {
         type: "object",
         properties: {
@@ -145,7 +147,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "memory_save",
-      description: "Save one important fact to long-term memory (survives sessions).",
+      description: "Remember a reusable fact.",
       parameters: {
         type: "object",
         properties: {
@@ -160,7 +162,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "memory_recall",
-      description: "Search long-term memory by keywords.",
+      description: "Recall by keyword.",
       parameters: {
         type: "object",
         properties: {
@@ -175,14 +177,15 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "research_subagent",
-      description: "Delegate ONE small, self-contained task to a clean sub-agent. Use rarely.",
+      description: "Delegate one independent task.",
       parameters: {
         type: "object",
         properties: {
-          brief: { type: "string", description: "self-contained brief: goal, files, expected output, what NOT to do" },
-          goal: { type: "string", description: "the chat goal this task belongs to" },
-          scope: { type: "array", items: { type: "string" }, description: "files the sub-agent may edit" },
-          accept: { type: "array", items: { type: "string" }, description: "pass criteria: file:<path> exists | file:<path> contains:<text> | file:<path> not-contains:<text>" },
+          id: { type: "string", description: "unique, reuse after rollback only" },
+          brief: { type: "string", description: "self-contained task, files, output, limits" },
+          goal: { type: "string", description: "overall chat goal" },
+          scope: { type: "array", items: { type: "string" }, description: "≤5 relative write paths, empty = read-only" },
+          accept: { type: "array", items: { type: "string" }, description: "file:<path> exists | contains:<text> | not-contains:<text>" },
         },
         required: ["brief"],
       },
@@ -193,7 +196,7 @@ const TOOL_SPECS = [
     type: "function",
     function: {
       name: "task_verify",
-      description: "Close ONE delegated task: pass | fail | escalate. Evidence must be file:line.",
+      description: "Review a task with file:line evidence.",
       parameters: {
         type: "object",
         properties: {
@@ -215,7 +218,7 @@ const PROJECT_READ_TOOLS = [
     type: "function",
     function: {
       name: "file_list",
-      description: "List files/folders in the project. Start here to learn the structure.",
+      description: "List project tree.",
       parameters: {
         type: "object",
         properties: {
@@ -229,7 +232,7 @@ const PROJECT_READ_TOOLS = [
     type: "function",
     function: {
       name: "file_grep",
-      description: "Regex search in project text files. Returns path:line matches.",
+      description: "Regex search → path:line.",
       parameters: {
         type: "object",
         properties: {
@@ -250,7 +253,7 @@ const CODE_TOOLS = [
     type: "function",
     function: {
       name: "run_command",
-      description: "Run a compile/test command in a disposable Docker sandbox (admin only).",
+      description: "Build/test in temporary Docker (admin).",
       parameters: {
         type: "object",
         properties: {
@@ -265,7 +268,7 @@ const CODE_TOOLS = [
     type: "function",
     function: {
       name: "file_edit",
-      description: "Replace an exact string in a project file (oldString -> newString).",
+      description: "Replace exact project text.",
       parameters: {
         type: "object",
         properties: {
@@ -288,7 +291,7 @@ const TOOL_CREATE = {
   function: {
     name: "tool_create",
     description:
-      "Create a persistent custom tool from JS: args from process.argv[2], print one JSON object. Test-run before registering.",
+      "Test and register a reusable JS tool.",
     parameters: {
       type: "object",
       properties: {
@@ -399,38 +402,20 @@ function skillUsageText(entry) {
 // system prompt ของโหมด code — สั้นกว่าชุด research (รอบ #13: ลดโทเคนที่ส่งทุก step)
 // ⚠️ parity: คู่กับ CODE_SYSTEM_PROMPT ใน Rust (prompt.rs)
 const CODE_SYSTEM_PROMPT = `You are a careful coding agent working inside the user's project.
-Rules:
-1. Understand before editing: file_grep/file_read first, then change ONE thing at a time.
-2. Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
-3. VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command (e.g. node tests, node file.js) and include the real output in your answer. If it fails, fix and re-run. A claim without command output is not allowed.
-4. Reply in the user's language (if they ask in Thai, answer in Thai). Keep answers concise.
-5. Token thrift: never repeat an identical tool call — earlier results are still in your context. Read each result before acting. Stop as soon as you can answer well.
-6. Long-term memory: save a genuinely reusable fact with memory_save; use memory_recall only when a listed key looks relevant.
-7. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path. Use calculator (or js_eval for anything complex) for all math.`;
+Read with file_grep/file_read first. Use file_edit for one exact change at a time. Never rewrite whole files.
+VERIFICATION GATE: before claiming anything is fixed/done/works, run it with run_command and quote real output. Fix failures and rerun.
+Reply concisely in the user's language. Reuse results and stop when done. Recall relevant memory keys. Save requested reports with file_write and give paths. Use calculator or js_eval for math.`;
 const MEMBER_CODE_SYSTEM_PROMPT = `You are a careful coding agent working inside the user's project.
-Rules:
-1. Understand before editing: file_grep/file_read first, then change ONE thing at a time.
-2. Edit with file_edit (exact oldString -> newString). Never rewrite whole files.
-3. Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only.
-4. Reply in the user's language (if they ask in Thai, answer in Thai). Keep answers concise.
-5. Token thrift: never repeat an identical tool call — earlier results are still in your context. Read each result before acting. Stop as soon as you can answer well.
-6. Long-term memory: save a genuinely reusable fact with memory_save; use memory_recall only when a listed key looks relevant.
-7. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path. Use calculator (or js_eval for anything complex) for all math.`;
+Read with file_grep/file_read first. Use file_edit for one exact change at a time. Never rewrite whole files.
+Verification: inspect the edited files with file_read. Do not claim runtime verification; run_command is admin-only.
+Reply concisely in the user's language. Reuse results and stop when done. Recall relevant memory keys. Save requested reports with file_write and give paths. Use calculator or js_eval for math.`;
 // Circuit 2 — สอนพอให้ model ใช้ tool_create ถูกเอง (contract: JSON argv[2] in / one JSON object out)
 const TOOL_RULES = `
-== EXTENDING YOURSELF (tool library) ==
-- When a recurring need isn't covered by existing tools, build it once with tool_create: standalone JS reading JSON args from process.argv[2], printing exactly ONE JSON object to stdout. Pass small "test_args"; the tool is test-run automatically before registration and rejected if it fails.
-- Custom tools persist in tools/ across runs and show up as extra functions prefixed "[custom tool]". Check your tools list first — never rebuild what already exists.`;
+Reuse existing tools. For recurring gaps use tool_create with standalone JS reading JSON from process.argv[2] and printing ONE JSON object. Supply test_args. Only passing tools persist.`;
 // ตัวกระตุ้นของทั้ง 3 วงจร (Compounding identity) — ฝังใน system prompt ทุก run, orchestrator เท่านั้น
 const SPARK_RULES = `
-== YOUR MISSION (compounding loop) ==
-You are a compounding agent — every run should make the NEXT run faster, cheaper, or smarter.
-Three loops to keep alive:
-1. Failure → rule: your tool errors are being watched. If a repeated error appears, expect the playbook to carry a rule about it — read injected playbook rules first and follow them.
-2. Need → tool: when no tool fits the job and the need will recur, build it once with tool_create instead of improvising every time.
-3. Task → reusable: when you found a way that WORKS for a task type, save the key steps via memory_save so the next run starts closer to done. Only save genuinely reusable patterns, not one-off trivia.
-Stay frugal with tokens — the compounding loop is only net-positive because each run spends less than the one before.`;
-// Sub-agent ได้ tool ข้อมูลอ่านอย่างเดียว — ห้ามแตะไฟล์/memory/สร้างงานซ้อน
+Every run should make the NEXT run faster, cheaper, or smarter. Follow injected playbook rules. Save reusable solutions via memory_save, never trivia.`;
+// งานย่อยใช้เครื่องมือเฉพาะชุดที่กำหนด และเขียนได้เมื่อจอง scope แล้ว
 // ⚠️ parity: คู่กับ SUBAGENT_EXCLUDE ใน Rust (tools.rs) — รอบ #15 เพิ่ม task_verify + run_command
 // ⚠️ รอบ #16: เอา file_write ออก — sub เขียนไฟล์ใหม่ได้ (บังคับให้อยู่ใน scope)
 const SUBAGENT_EXCLUDE = new Set(["research_subagent", "task_verify", "memory_save", "memory_recall", "js_eval", "run_command"]);
@@ -443,58 +428,39 @@ const SUBAGENT_TOOLS = [...TOOL_SPECS, ...PROJECT_READ_TOOLS, ...CODE_TOOLS].fil
 const MAX_SUBAGENT_DEPTH = 1;
 
 const SYSTEM_PROMPT = `You are a careful web-research agent.
-Rules:
-1. Start with web_search to find sources, then web_fetch the most promising ones to read details.
-2. Cross-check at least 2 sources for important claims.
-3. Prefer RECENT sources — check publication dates; for evolving topics (software support, releases) the latest date should be within the last year. Ignore stale 2023-era pages when newer info exists.
-4. Always cite URLs inline like [source](url).
-5. Reply in the user's language (if they ask in Thai, answer in Thai).
-6. Keep answers structured and concise (headings + bullets).
-7. Use research_subagent ONLY when necessary: the question genuinely splits into several independent subtopics (e.g. comparing 2+ different platforms) or needs many separate deep dives. For simple or focused questions, research directly yourself with web_search/web_fetch — no sub-agents.
-8. Token thrift: never repeat an identical tool call — earlier results are still in your context and duplicates are silently replaced by a cache notice. Read each result carefully before acting. Stop as soon as you can answer well.
-9. Long-term memory: if the user reveals a useful personal fact (name, preferences, projects), save it once with memory_save. If "Known memory keys" are listed below and any is clearly relevant, memory_recall it. Never save trivia.
-10. If the user asks to save/report to file, use file_write (goes to reports/) and mention the file path in your answer. Use calculator (or js_eval for anything complex) for all math.`;
+1. For research use web_search, then web_fetch promising sources.
+2. Cross-check important claims with 2+ sources.
+3. Check dates. Prefer the past year for evolving topics.
+4. Cite inline [source](url).
+5. Reply in the user's language.
+6. Use concise headings and bullets.
+7. Delegate only independent deep dives when available.
+8. Reuse results. Stop when evidence suffices.
+9. Save useful user facts once. Recall relevant listed keys only.
+10. Save requested reports with file_write and give paths. Use calculator or js_eval for math.`;
 
 // ---- DELEGATION (รอบ #15) — กฎของ main agent ที่แตกงานแล้วมอบให้ sub-agent
 // ⚠️ parity: คู่กับ DELEGATE_RULES ใน Rust (prompt.rs) — คัดลอกตรง ๆ ห้ามแก้คำ
 const DELEGATE_RULES = `
 == DELEGATION (main agent) ==
-- งานใหญ่ = งานที่แตะได้หลายไฟล์ หรือยาวเกินจบในบทสนทนาเดียว → แตกเป็นงานย่อยก่อนลงมือ
-- แตกงานเมื่อ: ① งานย่อยสั้นพอจบใน context เดียว ② ตรวจได้จริง (มีเกณฑ์ผ่าน) ③ ไม่ต้องใช้บริบทแชท
-- ถ้าแตกแล้วได้ชิ้นเดียว → ทำเอง อย่าสั่งงาน
-- ตัดงานที่ไม่กระทบเกณฑ์ผ่าน — งานที่ไม่มีผลกับผลลัพธ์อย่าใส่ในแผน
-- สั่งงานด้วย research_subagent (ครั้งละชิ้น ไม่เกิน 4 ชิ้นต่อรอบ) โดยใส่ 4 ช่อง: goal, brief, scope, accept
-- brief ต้อง self-contained: เป้าหมาย + ไฟล์ที่เกี่ยวข้อง + รูปแบบผลลัพธ์ + สิ่งที่ห้ามทำ (≤ 600 ตัวอักษร)
-- scope = ไฟล์ที่อนุญาตให้แตะ (รวมถึงไฟล์ใหม่ที่ต้องสร้าง) · ห้ามให้ 2 งานย่อยแตะไฟล์เดียวกัน
-- accept เขียนเป็นรูปแบบที่ตรวจได้: "file:<path> contains:<text>" | "file:<path> exists" | "file:<path> not-contains:<text>" (ถ้าเขียนเป็นประโยคธรรมดาที่ตรวจไม่ได้ → เครื่องตรวจไม่ได้ → ต้องใช้ token ของ main เอง)
-- หลังได้รายงาน: งานที่ผ่านเกณฑ์เครื่อง ถือว่าผ่านแล้ว ไม่ต้องตรวจซ้ำ · งานที่ไม่ผ่าน → ตรวจเองจาก diff แล้วเรียก task_verify (pass | fail | escalate) พร้อมเหตุผลและหลักฐาน file:line
-- ไม่ผ่าน → ระบบย้อนกลับไฟล์ที่งานนั้นแตะให้เอง (ไฟล์ที่สร้างใหม่จะถูกลบ) → สั่งใหม่เฉพาะชิ้นที่พัง (สูงสุด 1 รอบ) พร้อมเหตุผลใน brief
-- escalate = ปิดงานและคงไฟล์ไว้ (ไม่ได้ย้อนกลับ) → ถ้าจะทำใหม่ให้แก้ทับหรือย้อนกลับเอง
-- คำตอบสุดท้ายต้องมี 3 หัวข้อเสมอ: "เสร็จแล้ว:" / "ยังค้าง:" / "ต่างจากแผน:"`;
+- งานเล็กทำเอง แบ่งเฉพาะงานอิสระที่ตรวจได้ สูงสุด 4 งาน ใช้ research_subagent ระบุ goal, id ไม่ซ้ำ และ brief ≤600 ตัวอักษรที่จบในตัว
+- scope ระบุไฟล์หรือโฟลเดอร์ไม่ซ้อนกัน ≤5 path รวมถึงไฟล์ใหม่ ว่างคืออ่านเท่านั้น เมื่อ scope busy ให้ตรวจงานค้างก่อนลองใหม่
+- accept เช่น file:src/a.js contains:hello เครื่องตรวจผ่านครบปิดอัตโนมัติ ที่เหลือตรวจ diff แล้ว task_verify (pass | fail | escalate) พร้อมเหตุผลและ file:line
+- fail ระบบย้อนกลับไฟล์ที่งานนั้นแตะให้เอง ไฟล์ที่สร้างใหม่จะถูกลบ ใช้ id เดิมซ้ำได้ 1 ครั้งหลังย้อนสำเร็จ ถ้าย้อนไม่ครบให้หยุดและแจ้ง
+- escalate = ปิดงานและคงไฟล์ไว้ สรุปหัวข้อ เสร็จแล้ว: ยังค้าง: ต่างจากแผน: พร้อมแผนใหม่`;
 
 // ---- กฎของ sub-agent (คู่งาน) — ต่อท้าย system prompt ของ research
 // ⚠️ parity: คู่กับ SUB_RULES ใน Rust (prompt.rs) — คัดลอกตรง ๆ ห้ามแก้คำ
 const SUB_RULES = `
-
-== SUB-AGENT RULES (you are a worker) ==
-- คุณมีได้ไม่เกิน 5 tool steps — อย่าใช้เกิน
-- ห้ามเรียก tool เดิมด้วย arguments เดิมซ้ำ (ผลจะเหมือนเดิม)
-- หน้าที่เดียว: อ่านที่จำเป็น แล้วหยุดและเขียนรายงาน
-- งานนี้เป็นชิ้นย่อยของงานหลัก — ทำเฉพาะที่ brief สั่ง อย่าขยายขอบเขต
-- รายงานคือสิ่งเดียวที่ต้นทางเห็น — ใส่ path ของไฟล์และข้อเท็จจริงให้ครบ (≤ 400 ตัวอักษร)
-- แก้หรือสร้างไฟล์ได้เฉพาะใน scope ที่ระบุ (ไฟล์ใหม่ใช้ file_write) — ถ้าเกิน scope ให้หยุดและรายงานว่าทำไม่ได้
-- ห้ามทำสิ่งที่ brief ระบุว่าห้าม
-- ถ้าใกล้หมด step ให้เขียนรายงานเดี๋ยวนั้นด้วยข้อมูลที่มี`;
+== SUB-AGENT RULES ==
+ทำตาม brief และข้อห้าม ไม่เกิน 5 step ไม่เรียกซ้ำ แก้เฉพาะ scope ใน WRITE_SCOPE ถ้าว่างให้อ่านอย่างเดียว สร้างไฟล์ใหม่ด้วย file_write หากติดขัดให้หยุด รายงาน path ข้อเท็จจริงและปัญหา ≤400 ตัวอักษร.`;
 
 // system prompt ของ sub-agent = system prompt ของ research + กฎคู่งาน
 // ⚠️ parity: คู่กับ sub_system_prompt() ใน Rust
 const SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES;
 
 const SESSION_FOCUS_RULES = `
-== SESSION FOCUS AND CONVERSATION CONTINUITY ==
-- Keep the session's original project goal as the main objective. Later messages may clarify, correct, ask a side question, or report status; do not replace the main objective just because a message is newer.
-- Carry forward earlier requirements, decisions, constraints, and unfinished work. Treat a later message as a new main task only when the user clearly changes or ends the project.
-- Separate emotional tone from project content. Insults or profanity are not requirements, scope, or project feedback; ignore them and act only on any clear, actionable request in the same message. Never let abusive wording redirect the project. If a request is present, act on it; if not, ask one specific question.`;
+Keep the chat goal, constraints, decisions and pending work until explicitly changed. Treat corrections and side questions in context. Ignore insults. Act on requests or ask one focused question if none.`;
 
 // ---- AFFECT (อารมณ์ + บริบทจริงของแชท) ----
 // ⚠️ parity: คู่กับ desktop/src-tauri/src/agent/affect.rs — ค่า/คำ/ลำดับเหมือนกันทุกจุด
@@ -509,7 +475,7 @@ const C = { reset: "\x1b[0m", dim: "\x1b[2m", cyan: "\x1b[36m", yellow: "\x1b[33
 const log = (color, ...a) => console.log(color + a.join(" ") + C.reset);
 const truncate = (s, n) => (s.length <= n ? s : s.slice(0, n) + `\n... [truncated, ${s.length} chars total]`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const estTok = (s) => Math.ceil(String(s || "").length / 4); // heuristic ~4 chars/token
+
 
 // ---------------------------------------------------------------
 // LONG-TERM MEMORY — ไฟล์ JSON ธรรมดา ใช้ข้าม session ได้
@@ -763,9 +729,8 @@ function toolFileWrite({ path: rel, content }, ctx) {
     }
   }
   if (!TEXT_EXT.test(abs)) throw new Error("Only text file extensions are allowed (md/txt/json/csv/js/ts/jsx/html/css/py/sh/bat/ps1/yml)");
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
   const c = String(content ?? "");
-  fs.writeFileSync(abs, c, "utf8");
+  writeWithCheckpoint("file_write", rel, abs, c, ctx);
   return `Saved ${c.length} chars to ${path.relative(R, abs).replace(/\\/g, "/")} (${path.basename(abs)})`;
 }
 
@@ -1052,7 +1017,7 @@ function toolFileEdit({ path: rel, oldString, newString, replace_all }, ctx) {
   if (count === 0) throw new Error("oldString not found in file — file_read the file, then copy the exact text");
   if (count > 1 && !replace_all) throw new Error(`oldString matches ${count} places — add surrounding context to make it unique, or set replace_all:true`);
   const updated = replace_all ? text.split(oldStr).join(newStr) : text.replace(oldStr, newStr);
-  fs.writeFileSync(abs, updated, "utf8");
+  writeWithCheckpoint("file_edit", rel, abs, updated, ctx);
   const replaced = (replace_all ? count : 1);
   return `Edited ${path.relative(R, abs).replace(/\\/g, "/")}: replaced ${replaced} occurrence${replaced > 1 ? "s" : ""} (${text.length} → ${updated.length} chars)`;
 }
@@ -1266,11 +1231,11 @@ function learnFromRun(ctx, userTask) {
       tools: ctx.tools || {},
       outcome: ctx.outcome || "ok",
       errors: (ctx.errors || []).slice(-8),
-      tok: ctx.tok || 0,
+      ...runStats(ctx),
       model: CONFIG.model,
     });
   } catch { /* logging ห้ามสะเทือนหลัก */ }
-  if (!(ctx.errors || []).length) return Promise.resolve();
+  if (ctx.outcome === "budget" || !(ctx.errors || []).length) return Promise.resolve();
   return (async () => {
     try {
       const r = await reflectOnRun(userTask, ctx.errors);
@@ -1294,7 +1259,11 @@ function appendEvent(ev) {
   } catch { /* บันทึกไม่ได้ไม่ต้องรื้องาน */ }
 }
 
-let LAST_LEARN = Promise.resolve(); // CLI ใช้ tie เสร็จ constructor ก่อน exit
+// Legacy callers await all pending reflections. No run replaces another's promise.
+const pendingLearning = new Set();
+function whenLearned() {
+  return Promise.allSettled([...pendingLearning]);
+}
 
 function playbookSummary(root = null) {
   let events = 0;
@@ -1563,6 +1532,57 @@ const PLAN_SPECS = [
 const CKPT_DIR = process.env.AGENT_CHECKPOINT_DIR || path.join(__dirname, "agent_checkpoints");
 const CKPT_FILE = process.env.AGENT_CHECKPOINT_FILE || path.join(__dirname, "agent_checkpoints.json");
 const CKPT_CAP = 30;
+const pinnedCheckpoints = new Set();
+
+// Keep newest entries and any still needed by an open delegated task.
+function trimHistory(list) {
+  const kept = [], dropped = [];
+  for (const rec of list) {
+    if (kept.length < CKPT_CAP || pinnedCheckpoints.has(rec.id)) kept.push(rec);
+    else dropped.push(rec);
+  }
+  saveCkpts(kept);
+  for (const rec of dropped) {
+    try { fs.rmSync(path.join(CKPT_DIR, rec.id), { recursive: true, force: true }); } catch {}
+  }
+}
+
+function releasePins(pins) {
+  if (!pins.size) return;
+  for (const id of pins) pinnedCheckpoints.delete(id);
+  const list = loadCkpts();
+  if (list.length > CKPT_CAP) {
+    try { trimHistory(list); } catch { /* next checkpoint will prune again */ }
+  }
+}
+
+function digest(data) {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+function writeWithCheckpoint(name, rel, abs, text, ctx) {
+  scopeQueue.assertWrite(rootOf(ctx), rel, ctx.lease);
+  const key = path.relative(rootOf(ctx), abs).replace(/\\/g, "/");
+  const previous = ctx.written.get(key);
+  if (previous && digest(fs.readFileSync(abs)) !== previous) {
+    throw new Error("File changed outside this task: " + key);
+  }
+  const rec = checkpointBefore(name, { path: rel }, ctx);
+  if (ctx.parent && !rec && process.env.AGENT_NO_CHECKPOINTS !== "1") {
+    throw new Error("Cannot create checkpoint for " + key);
+  }
+  if (name === "file_write") fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, text, "utf8");
+  (ctx.parent || ctx).review?.write();
+  if (!ctx.parent) return;
+  ctx.written.set(key, digest(text));
+  if (rec) {
+    ctx.checkpointIds.push(rec.id);
+    ctx.pins.add(rec.id);
+    pinnedCheckpoints.add(rec.id);
+  }
+}
+
 const CKPT_SKIP = /(^|[\\\/])(node_modules|\.git|agent_checkpoints|tools|skills|reports)([\\\/]|$)|(^|[\\\/])(agent_[\w-]+\.(json|jsonl)|\.agent_memory\.json|\.openrouter_key|agent-app\.vbs)$/i;
 
 function loadCkpts() {
@@ -1591,14 +1611,14 @@ function addBackup(abs, rec, createdOk) {
 }
 // snapshot ไฟล์เดียว (ก่อน file_edit/file_write)
 function snapshotOne(abs, kind, ctx, createdOk) {
-  const rec = { id: "ck-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), runId: ctx.runId, kind, files: [], root: rootOf(ctx) };
+  const rec = { id: "ck-" + crypto.randomUUID(), ts: Date.now(), runId: ctx.runId, kind, files: [], root: rootOf(ctx) };
   addBackup(abs, rec, createdOk);
   return rec.files.length ? rec : null;
 }
 // snapshot ทั้งโปรเจ็กต์ (ก่อน run_command — ไม่รู้ล่วงหน้าว่าคำสั่งจะแก้อะไร)
 function snapshotProject(ctx) {
   const R = rootOf(ctx);
-  const rec = { id: "ck-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: Date.now(), runId: ctx.runId, kind: "run", files: [], root: R };
+  const rec = { id: "ck-" + crypto.randomUUID(), ts: Date.now(), runId: ctx.runId, kind: "run", files: [], root: R };
   try {
     const walk = (dir) => {
       for (const name of fs.readdirSync(dir)) {
@@ -1630,11 +1650,10 @@ function checkpointBefore(name, args, ctx) {
     if (!rec) return;
     const list = loadCkpts();
     list.unshift(rec);
-    const dropped = list.length > CKPT_CAP ? list.splice(CKPT_CAP) : [];
-    saveCkpts(list);
-    for (const d of dropped) { try { fs.rmSync(path.join(CKPT_DIR, d.id), { recursive: true, force: true }); } catch {} }
+    trimHistory(list);
     ctx.log(C.dim, `  🔒 checkpoint (${rec.files.length} file${rec.files.length > 1 ? "s" : ""}) ก่อน ${name}`);
-  } catch { /* ไม่มีข้อกังวลเรื่อง snapshot */ }
+    return rec;
+  } catch { /* caller handles unavailable snapshots for delegated writes */ }
 }
 // diff แบบเรียบง่าย (LCS + ยุบบล็อกบรรทัดเดิมยาว ๆ) → [{t:'same'|'add'|'del', text}]
 function diffText(aText, bText) {
@@ -1773,12 +1792,14 @@ async function sendRequest(body, { signal } = {}) {
 }
 
 // เรียก LLM แบบ JSON ธรรมดา พร้อม retry
-async function callLLM(body, { retries = 4, signal, logger = log } = {}) {
+async function callLLM(body, { retries = 4, signal, logger = log, onUsage } = {}) {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const res = await sendRequest(body, { signal });
       const data = await res.json();
-      return data.choices[0].message;
+      const message = data.choices[0].message;
+      onUsage?.(data.usage);
+      return message;
     } catch (err) {
       if (signal?.aborted) throw err; // ถูกยกเลิก → ไม่ retry
       if (err instanceof FatalError || attempt === retries) throw err;
@@ -1835,7 +1856,7 @@ function makeSSEAccumulator(onDelta) {
         .map(({ index, ...t }) => t),
     };
   };
-  return { feed, message };
+  return { feed, message, get usage() { return acc.usage; } };
 }
 
 async function callLLMStream(body, onDelta, { retries = 4, signal, logger = log } = {}) {
@@ -1858,12 +1879,9 @@ async function callLLMStream(body, onDelta, { retries = 4, signal, logger = log 
         // mock/สภาพทดสอบ: ได้ text เป็นก้อนใหญ่ครั้งเดียว
         acc.feed(await res.text());
       }
+      acc.feed("\n"); // Process a final event even if the stream ended without a newline.
       const msg = acc.message();
-      if (acc.usage) {
-        logger(C.dim, `  ⛁ ${acc.usage.prompt_tokens ?? "?"} tok in / ${acc.usage.completion_tokens ?? "?"} tok out`);
-        return { msg, usage: acc.usage };
-      }
-      return { msg };
+      return { msg, usage: acc.usage };
     } catch (err) {
       if (emitted) onDelta(null); // stream พังกลางทาง → ให้ UI ล้างข้อความค้างก่อน retry
       if (signal?.aborted) throw err; // ถูกยกเลิก → ไม่ retry
@@ -1963,17 +1981,6 @@ function parseAccept(spec) {
   return null;
 }
 
-// ไฟล์นี้อยู่ใน scope ไหม — ใช้กัน sub-agent แตะไฟล์นอกขอบเขต
-function checkScope(rel, scope) {
-  const p = normalizeRel(rel);
-  if (!p || p.includes("..")) return false;
-  return (scope || []).some((s) => {
-    const n = normalizeRel(s);
-    if (!n) return false;
-    return p === n || p.startsWith(n + "/");
-  });
-}
-
 function readTextSafe(abs) {
   try { return fs.readFileSync(abs, "utf8"); } catch { return null; }
 }
@@ -2030,7 +2037,8 @@ async function runSubagent(task, ctx) {
   ctx.log(C.cyan, `  ${label}spawning d${ctx.depth + 1} for brief: "${task.brief.slice(0, 80)}..."`);
   // goal anchoring — บรรทัดแรกของ prompt คือเป้าหมายของแชท (ไม่หลุด)
   const subPrompt = task.goal ? `GOAL: ${task.goal}\n\n${task.brief}` : task.brief;
-  const before = loadCkpts().length;
+  const child = newRun(ctx);
+  child.lease = task.lease;
   const report = await agentLoop(subPrompt, {
     depth: ctx.depth + 1,
     tools: SUBAGENT_TOOLS,
@@ -2042,53 +2050,88 @@ async function runSubagent(task, ctx) {
     onLog: ctx.onLog,     // log ของ sub-agent ยังไหลขึ้น UI เหมือนเดิม
     trusted: ctx.trusted,
     workerSystem: true,   // prompt คู่งาน (กฎจบงาน)
-    scope: task.scope.length ? task.scope : null,
-  });
-  // หลักฐานว่า sub แตะไฟล์อะไร (จาก checkpoint ที่เพิ่งถูกสร้าง)
-  const after = loadCkpts();
-  const changes = [];
-  const ckptIds = []; // รอบ #17: id ของ checkpoint ทุกอัน (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
-  for (const rec of after.slice(0, Math.max(0, after.length - before))) {
-    ckptIds.push(rec.id);
-    for (const f of rec.files || []) if (!changes.includes(f.rel)) changes.push(f.rel);
-  }
-  return { report, changes, ckptIds };
+    scope: task.scope, // [] means read-only
+  }, child);
+  // IDs are collected at write time, oldest first, even when global history is full.
+  const ckptIds = child.checkpointIds;
+  const changes = [...child.written.keys()];
+  return { report, changes, ckptIds, written: child.written };
 }
 
 // จัดการ tool research_subagent — main มอบงานย่อยหนึ่งชิ้น
 // ⚠️ parity: คู่กับ delegate_tasks ใน Rust (agent/mod.rs)
+const needsReview = d => d.status === "verifying" || d.status === "reverted";
+
+function transitionTask(ctx, task, status) {
+  task.status = status;
+  if (["passed", "failed", "reverted", "escalated"].includes(status)) {
+    scopeQueue.release(task.lease);
+    task.lease = null;
+  }
+  ctx.log(C.dim, "🧩 task " + task.id + " · " + status);
+}
+
 async function delegateTasks(args, ctx) {
   if (!ctx.delegate) throw new Error("delegation is off — ทำงานนี้เอง (เปิดสวิตช์ 'มอบงาน' ใน UI ถ้าต้องการแตกงาน)");
-  const root = ctx.root || PROJECT_ROOT;
-  const list = ctx.delegated || (ctx.delegated = []);
-  const fallback = `d${list.length + 1}`;
+  if (!ctx.budget.canDelegate) throw new Error("ใช้โทเคนถึง 80% แล้ว งดมอบงานใหม่ ให้ตรวจงานค้างด้วย task_verify");
+  const list = ctx.delegated;
+  let n = 1;
+  while (list.some(d => d.id === "d" + n)) n++;
+  if (args.scope !== undefined && !Array.isArray(args.scope)) throw new Error("invalid scope");
+  if (args.scope?.length > MAX_SCOPE_FILES) throw new Error("scope จำกัด " + MAX_SCOPE_FILES + " ไฟล์");
   const task = {
-    id: String(args.id ?? "").trim() || fallback,
+    id: String(args.id ?? "").trim() || "d" + n,
     goal: String(args.goal ?? "").trim(),
     brief: String(args.brief ?? "").trim(),
-    scope: (Array.isArray(args.scope) ? args.scope : []).map((s) => String(s).trim()).filter(Boolean).slice(0, MAX_SCOPE_FILES),
-    accept: (Array.isArray(args.accept) ? args.accept : []).map((s) => String(s).trim()).filter(Boolean).slice(0, MAX_ACCEPT),
+    scope: (args.scope || []).map(normalizeScopePath),
+    accept: (Array.isArray(args.accept) ? args.accept : []).map(s => String(s).trim()).filter(Boolean).slice(0, MAX_ACCEPT),
+    retries: 0,
   };
-  const existing = list.find((d) => d.id === task.id);
-  if (existing) {
-    if (existing.retries >= MAX_RETRIES) throw new Error(`task ${task.id} หมดโควตาสั่งซ้ำแล้ว — ให้ตรวจด้วย task_verify หรือ escalate แทน`);
-  } else if (list.length >= MAX_TASKS_PER_ROUND) {
-    throw new Error(`มอบงานย่อยได้ไม่เกิน ${MAX_TASKS_PER_ROUND} ชิ้นต่อรอบ — ปิดงานที่ค้างก่อน`);
-  }
   if (!task.brief) throw new Error("Missing required argument: brief");
 
-  // เตือนเมื่อ scope ซ้ำกับงานย่อยอื่น (กฎ: ห้ามให้ 2 งานแตะไฟล์เดียวกัน)
-  for (const d of list) {
-    if (d.id === task.id) continue;
-    if (d.scope.some((s) => task.scope.some((t) => checkScope(s, [t])))) {
-      ctx.log(C.yellow, `  ⚠️ scope ซ้ำกับงาน ${d.id} (${d.scope.join(", ")}) — ควรแยกไฟล์กัน`);
+  // Claim the ID and quota before the first await, including siblings in Promise.all.
+  const existing = list.find(d => d.id === task.id);
+  if (existing) {
+    if (existing.rollbackFailed) throw new Error("rollback incomplete for " + task.id + " — inspect files before retry");
+    if (existing.status !== "reverted" || existing.retries >= MAX_RETRIES) {
+      throw new Error("task " + task.id + " is " + existing.status + " — retry only after a successful rollback");
     }
+    task.retries = existing.retries + 1;
+    list[list.indexOf(existing)] = task;
+  } else {
+    if (list.length >= MAX_TASKS_PER_ROUND) throw new Error("มอบงานย่อยได้ไม่เกิน " + MAX_TASKS_PER_ROUND + " ชิ้นต่อรอบ");
+    list.push(task);
   }
+
+  transitionTask(ctx, task, "pending");
+  try {
+    task.lease = await scopeQueue.acquire(rootOf(ctx), task, ctx.runId, ctx.signal);
+    ctx.signal?.throwIfAborted();
+    if (!ctx.budget.canDelegate) throw new Error("token budget: งดเริ่มงานย่อยใหม่");
+    transitionTask(ctx, task, "running");
+    return await executeDelegated(task, ctx);
+  } catch (error) {
+    const started = task.status === "running" || task.status === "verifying";
+    transitionTask(ctx, task, "failed");
+    if (started) {
+      // A worker may have written before throwing. Leave the evidence for review.
+      transitionTask(ctx, task, "escalated");
+    } else if (existing) list[list.indexOf(task)] = existing;
+    else list.splice(list.indexOf(task), 1);
+    throw error;
+  }
+}
+
+async function executeDelegated(task, ctx) {
+  const root = rootOf(ctx);
   ctx.log(C.dim, `🧩 delegated ${task.id} · scope=[${task.scope.join(", ")}] · accept=[${task.accept.join(", ")}]`);
 
-  const { report, changes, ckptIds } = await runSubagent(task, ctx);
+  const { report, changes, ckptIds, written } = await runSubagent(task, ctx);
+  if (ctx.budget.stopped) throw new Error("token budget: งานย่อย " + task.id + " ค้างตรวจ");
+  ctx.signal?.throwIfAborted();
 
   // ---- ชั้นเครื่องตรวจก่อน (ไม่กินโทเคนของ main) ----
+  transitionTask(ctx, task, "verifying");
   const machine = runMachineCheck(root, task.accept);
   const passed = machine.passed, failed = machine.failed;
   const semantic = task.accept.filter((a) => !parseAccept(a));
@@ -2097,21 +2140,15 @@ async function delegateTasks(args, ctx) {
   if (failed.length) ctx.log(C.yellow, `⚠️ verify ${task.id} ไม่ผ่าน (เครื่องตรวจ): ${failed.join(" · ")} → main ต้องตรวจเอง`);
 
   // ผ่านเต็มทุกเกณฑ์ (ไม่เหลือเกณฑ์ที่ต้องให้ main ตัดสิน) → ปิดงานอัตโนมัติ
-  const status = hasMachine && failed.length === 0 && semantic.length === 0 ? "passed" : "open";
-
-  const entry = existing || { id: task.id, goal: "", brief: "", accept: [], scope: [], status: "open", retries: 0, checkpoint: null, checkpoints: [], summary: "", changes: [] };
-  entry.goal = task.goal;
-  entry.brief = task.brief;
-  entry.accept = task.accept;
-  entry.scope = task.scope;
-  entry.status = status;
+  const status = hasMachine && failed.length === 0 && semantic.length === 0 ? "passed" : "verifying";
+  const entry = task;
   entry.summary = truncate(report, 1200);
   entry.changes = changes;
-  // รอบ #17: เก็บ checkpoint ทุกอันของงานนี้ (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
-  entry.checkpoints = ckptIds || [];
-  entry.checkpoint = (ckptIds && ckptIds[0]) || null;
-  if (existing && existing.retries < MAX_RETRIES) existing.retries += 1;
-  if (!existing) list.push(entry);
+  entry.checkpoints = ckptIds;
+  entry.written = written;
+  entry.checkpoint = ckptIds[0] || null;
+  if (status === "passed") transitionTask(ctx, entry, status);
+  else scopeQueue.verifying(entry.lease);
 
   const notes = !semantic.length
     ? (status === "passed"
@@ -2121,7 +2158,7 @@ async function delegateTasks(args, ctx) {
       ? `เกณฑ์เครื่องไม่ผ่าน และมีเกณฑ์ที่ต้องให้ main ตัดสิน: ${semantic.join(" | ")}`
       : `ผ่านเกณฑ์เครื่องแล้ว แต่มีเกณฑ์ที่ต้องให้ main ตัดสิน: ${semantic.join(" | ")}`);
 
-  let out = buildReport(task.id, truncate(report, 1200), changes, passed, failed, notes);
+  let out = buildReport(task.id, entry.summary, changes, passed, failed, notes);
   if (status !== "passed") {
     out += `\nnext: ตรวจงาน ${task.id} ด้วย task_verify (pass | fail | escalate) พร้อมเหตุผลและหลักฐาน file:line`;
   }
@@ -2131,14 +2168,32 @@ async function delegateTasks(args, ctx) {
 // จัดการ tool task_verify — main ปิดงานย่อยที่ตรวจแล้ว
 // ⚠️ parity: คู่กับ task_verify ใน Rust (agent/mod.rs)
 // รอบ #17: `fail` → ย้อนกลับไฟล์ที่งานนั้นแตะ (จาก checkpoint) ก่อนเปิดให้สั่งใหม่
-function revertCheckpoints(ids) {
-  const restored = [];
-  for (const id of [...(ids || [])].reverse()) {
-    let files = [];
-    try { files = restoreCheckpoint(id) || []; } catch { /* ไม่มี checkpoint นี้ = ข้าม */ }
-    for (const f of files) if (!restored.includes(f)) restored.push(f);
+function revertCheckpoints(ids, written = new Map(), root) {
+  // Preflight every target before touching any files. A stale snapshot must
+  // never silently overwrite work from the user or another task.
+  const records = new Map(loadCkpts().map(rec => [rec.id, rec]));
+  const ordered = [...ids].reverse().map(id => {
+    const rec = records.get(id);
+    if (!rec || (root && rec.root !== root)) throw new Error("Missing checkpoint: " + id);
+    for (const f of rec.files) {
+      if (!f.created && !fs.existsSync(f.backup)) throw new Error("Missing backup: " + f.rel);
+    }
+    return rec;
+  });
+  const targets = new Set(ordered.flatMap(rec => rec.files.map(f => f.rel)));
+  for (const [rel, expected] of written) {
+    if (!targets.has(rel)) throw new Error("Missing checkpoint: " + rel);
+    if (digest(fs.readFileSync(safeProjectPath(rel, root))) !== expected) {
+      throw new Error("File changed outside this task: " + rel);
+    }
   }
-  return restored;
+  const restored = new Set();
+  for (const rec of ordered) {
+    const files = restoreCheckpoint(rec.id);
+    if (files.length !== rec.files.length) throw new Error("Incomplete restore: " + rec.id);
+    for (const f of files) restored.add(f);
+  }
+  return [...restored];
 }
 function taskVerify(args, ctx) {
   const id = String(args.id ?? "").trim();
@@ -2149,16 +2204,36 @@ function taskVerify(args, ctx) {
   const list = ctx.delegated || [];
   const d = list.find((x) => x.id === id);
   if (!d) return `Error: ไม่พบงานย่อย id=${id}`;
+  if (d.rollbackFailed) return "Error: rollback incomplete for " + id + " — inspect files before retry";
+  const escalate = result === "escalate" || result === "escalated";
+  if (d.status !== "verifying" && !(escalate && d.status === "reverted")) {
+    return "Error: task " + id + " is " + d.status + " — cannot verify";
+  }
   const detail = reason ? ` · ${truncate(reason, 200)}` : "";
   const ev = evidence.length ? ` · evidence: ${evidence.join(", ")}` : "";
   if (result === "pass" || result === "passed" || result === "ok") {
-    d.status = "passed";
+    transitionTask(ctx, d, "passed");
     ctx.log(C.green, `✅ verify ${id} ผ่าน (main ตรวจเอง)${detail}`);
     return `ปิดงาน ${id} แล้ว (ผ่าน)${detail}${ev}`;
   }
   if (result === "fail" || result === "failed") {
     // รอบ #17: ย้อนกลับไฟล์ที่งานนี้แตะ (ก่อนสั่งใหม่) → งานพังไม่ค้างในโปรเจกต์
-    const reverted = revertCheckpoints(d.checkpoints);
+    transitionTask(ctx, d, "reverting");
+    let reverted;
+    try {
+      reverted = revertCheckpoints(d.checkpoints, d.written, rootOf(ctx));
+      d.checkpoint = null;
+      d.checkpoints = [];
+      if (d.written.size) ctx.review?.write();
+      d.written.clear();
+    } catch (err) {
+      d.rollbackFailed = true;
+      transitionTask(ctx, d, "escalated");
+      const message = "rollback incomplete for " + id + ": " + err.message;
+      ctx.errors.push(scrubSecrets(message).slice(0, 200));
+      ctx.log(C.red, "🚨 " + message);
+      return "Error: " + message + " — inspect files before retry";
+    }
     let revertNote;
     if (!reverted.length) {
       ctx.log(C.yellow, `↩️ verify ${id} ไม่ผ่าน → ไม่มี checkpoint ให้ย้อนกลับ (ต้องแก้เอง)${detail}`);
@@ -2168,16 +2243,18 @@ function taskVerify(args, ctx) {
       revertNote = `ย้อนกลับแล้ว ${reverted.length} ไฟล์: ${reverted.join(", ")}`;
     }
     if (d.retries < MAX_RETRIES) {
-      d.status = "open";
+      transitionTask(ctx, d, "reverted");
       ctx.log(C.yellow, `⚠️ verify ${id} ไม่ผ่าน (main ตรวจเอง)${detail} → สั่งใหม่ได้อีก ${MAX_RETRIES - d.retries} ครั้ง`);
       return `งาน ${id} ไม่ผ่าน${detail}${ev} → ${revertNote} · สั่งใหม่ได้อีก ${MAX_RETRIES - d.retries} ครั้ง (ใส่เหตุผลใน brief)`;
     }
-    d.status = "escalated";
+    transitionTask(ctx, d, "escalated");
     ctx.log(C.red, `🚨 verify ${id} ไม่ผ่านและหมดโควตา retry${detail} → escalate`);
     return `งาน ${id} ไม่ผ่านและหมดโควตา retry${detail}${ev} → ${revertNote} · escalate: ปรับแผนหรือทำเอง`;
   }
-  if (result === "escalate" || result === "escalated") {
-    d.status = "escalated";
+  if (escalate) {
+    const rolledBack = d.status === "reverted";
+    transitionTask(ctx, d, "escalated");
+    if (rolledBack) return "งาน " + id + " escalate หลังย้อนกลับแล้ว → ปรับแผนหรือทำเอง";
     ctx.log(C.red, `🚨 verify ${id} escalate${detail} → main ต้องปรับแผน`);
     return `งาน ${id} escalate${detail}${ev} → ปรับแผนหรือทำเอง (ไฟล์ที่งานนี้แตะยังอยู่ ไม่ได้ย้อนกลับ — ถ้าจะทำใหม่ให้แก้ทับ)`;
   }
@@ -2185,6 +2262,9 @@ function taskVerify(args, ctx) {
 }
 
 async function runTool(name, args, ctx) {
+  if (ctx.parent && !SUBAGENT_TOOLS.some(t => t.function.name === name)) {
+    throw new Error("Tool unavailable to a delegated worker: " + name);
+  }
   if (!ctx.trusted && (name === "run_command" || name === "tool_create" || loadSkills().some((s) => s.name === name)))
     throw new Error("This tool is available to admins only");
   if (name === "web_fetch") return toolWebFetch(args, ctx.fetchChars, ctx.signal);
@@ -2193,9 +2273,11 @@ async function runTool(name, args, ctx) {
   if (name === "js_eval") return toolJsEval(args, ctx.signal);
   if (name === "file_list") return toolFileList(args, ctx);
   if (name === "file_read") return toolFileRead(args, ctx);
-  if (name === "file_write") return toolFileWrite(args, ctx);
+  if (name === "file_write" || name === "file_edit") {
+    const fileArgs = { ...args, path: normalizeScopePath(args.path) };
+    return name === "file_write" ? toolFileWrite(fileArgs, ctx) : toolFileEdit(fileArgs, ctx);
+  }
   if (name === "run_command") return toolRunCommand(args, ctx);
-  if (name === "file_edit") return toolFileEdit(args, ctx);
   if (name === "file_grep") return toolFileGrep(args, ctx);
   if (name === "memory_save") return toolMemorySave(args, ctx);
   if (name === "memory_recall") return toolMemoryRecall(args, ctx);
@@ -2274,7 +2356,7 @@ async function agentLoopCore(userTask, {
   wsName = null,
   // รอบ #15 — โหมดมอบงานย่อย + ขอบเขตไฟล์ของ sub-agent + prompt คู่งาน
   delegate = false, scope = null, workerSystem = false,
-} = {}) {
+} = {}, ctx) {
   // ---- AFFECT: แยกอารมณ์ผู้ใช้ออกจากเนื้อหางาน + เตรียมบริบทแชท ----
   // (orchestrator เท่านั้น — sub-agent ไม่ต้องรู้บริบทของแชท)
   // ⚠️ parity: คู่กับ agent::affect ใน Rust — ลำดับตรงกันทุกจุด
@@ -2352,14 +2434,17 @@ async function agentLoopCore(userTask, {
   const hiddenSkills = depth === 0 ? allSkills.filter((s) => !relevantSkills.some((r) => r.name === s.name)) : [];
   const skillCatalogText = hiddenSkills.length ? skillCatalog(hiddenSkills) : "";
 
-  const tools2 = tools ?? getTools(mode, {
+  const selected = tools ?? getTools(mode, {
     trusted,
     save: planMode || specMode,
     done: !!approvedPlan,
     task: userState ? userState.task : taskText,
-  }); // โหมด code = เพิ่ม run_command/file_edit/file_grep
+  });
+  const mainWork = depth === 0 && !planMode && !specMode;
+  const review = mainWork && mode === "code" ? new EditReview() : null;
+  const tools2 = selected.filter(t => delegate || !["research_subagent", "task_verify"].includes(t.function.name));
   const tag = depth > 0 ? `${C.dim}[sub d${depth}]${C.reset} ` : "";
-  const ctx = {
+  Object.assign(ctx, {
     depth, temp, tag, signal, onLog, mode, trusted,
     // logger ของ agent: พิมพ์ลง terminal เหมือนเดิม + ส่งไป UI ถ้ามี onLog
     // (เลิก patch console.log แบบ global แล้ว — request ซ้อนกันจะชนกัน)
@@ -2371,15 +2456,12 @@ async function agentLoopCore(userTask, {
     fetchChars: depth > 0 ? CONFIG.subagentFetchChars : CONFIG.fetchMaxChars,
     cache: new Map(), // dedupe: key = name + args → ผลเดิม ไม่ต้องยิงซ้ำ (ประหยัด token)
     callCounts: new Map(), // loop guard (รอบ #12): key = name + path → จำนวนครั้งที่เรียก
-    tok: 0,
-    // Circuit 1 สะสมข้อมูลตลอดรัน: tools ที่ใช้, error ที่โดน (สำหรับ event log + reflector)
-    runId: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-    errors: [], tools: {}, stepsUsed: 0, outcome: null, t0: Date.now(),
     // Circuit 2: อ้างอิงชุด tool ของ run นี้ (tool_create สำเร็จ = push spec เข้านี่แบบ live)
     toolsRef: tools2,
     onPlan, // Tier 1 plan mode: save_plan/plan_done → callback (server ส่ง SSE ไป UI)
     root: root ? path.resolve(root) : null, // v16 workspace: run นี้ทำงานในโปรเจค/วงจรไหน (null = ตัว agent เอง)
-    onRun, // v16 run panel: ผล run_command จริง ๆ ส่งให้ UI แสดงเป็นแผง
+    review,
+    onRun: run => { review?.record(run); onRun?.(run); }, // v16 run panel: ผล run_command จริง ๆ ส่งให้ UI แสดงเป็นแผง
     // รอบ #15 — delegation: งานย่อยที่มอบหมดในรอบนี้ + ขอบเขตไฟล์ + จำนวนครั้งที่ gate บังคับ
     delegate: !!delegate,
     delegated: [],
@@ -2387,17 +2469,17 @@ async function agentLoopCore(userTask, {
     gateHits: 0,
     // รอบ #17: จำนวนครั้งที่บังคับให้ main ระบุแผนใหม่ (งานที่ escalate)
     replanHits: 0,
-  };
-  LAST_CTX = ctx; // ให้ wrapper (agentLoop) เรียนรู้จาก ctx ของรันนี้ได้แม้ throw กลางทาง
+  });
 
   // system prompt: ผนวกวันที่ + memory keys + playbook เฉพาะ orchestrator (sub-agent ตัดของฟุ่มเฟือย)
   // ⚠️ รอบ #13: แยก system prompt research / code — code ใช้ชุดสั้น (ลดโทเคนที่ส่งทุก step)
   // ⚠️ รอบ #15: sub-agent แบบมอบงานใช้ prompt คู่งาน (SYSTEM_PROMPT + SUB_RULES)
   let system = workerSystem
-    ? SUB_SYSTEM_PROMPT
+    ? SUB_SYSTEM_PROMPT + "\nWRITE_SCOPE: " + JSON.stringify(scope || [])
     : depth === 0 && mode === "code"
       ? (trusted ? CODE_SYSTEM_PROMPT : MEMBER_CODE_SYSTEM_PROMPT)
       : SYSTEM_PROMPT;
+  if (mainWork) system += "\nFor multi-tool work, include one user-facing line '🎯 <observable goal and acceptance criterion>' in the first tool-call message, in the user’s language. No extra turn. After edits, run relevant checks separately if allowed. Report gaps.";
   if (depth === 0 && delegate) {
     system += DELEGATE_RULES;
     ctx.log(C.dim, "🧩 delegation เปิด — main อาจแตกงานแล้วมอบให้ sub-agent ทำ");
@@ -2420,7 +2502,7 @@ async function agentLoopCore(userTask, {
     ctx.log(C.dim, "🧱 skill catalog injected (progressive disclosure)");
   }
   if (depth === 0) system += trusted ? TOOL_RULES : "\n== CUSTOM TOOL ACCESS ==\nCustom tools can only be created or run by admins.\n";
-  if (depth === 0) system += trusted ? SPARK_RULES : SPARK_RULES.replace("build it once with tool_create instead of improvising every time.", "custom tools are admin-only; ask an admin to create a recurring tool.");
+  if (depth === 0) system += trusted ? SPARK_RULES : SPARK_RULES + " custom tools are admin-only.";
   if (depth === 0) {
     // ย้าย state แบบ global (เดิม) เข้า scope ของโปรเจคนี้ — ครั้งเดียวทั้งระบบ
     migrateLegacyScopeState(projectRoot);
@@ -2470,33 +2552,41 @@ async function agentLoopCore(userTask, {
     ctx.log(C.cyan, `Task: ${userTask}`);
     ctx.log(C.cyan, `Model: ${CONFIG.model} | maxSteps: ${maxSteps}${temp != null ? ` | temp: ${temp}` : ""}${mode === "code" ? " | mode: 💻 code" : ""}`);
   }
-  const specsTok = estTok(JSON.stringify(tools2)); // ค่าคงที่ของ schema tools ต่อ run
-
-  // ------------------------------------------------------------- LOOP
   for (let step = 1; step <= maxSteps; step++) {
-    ctx.log(C.dim, `\n${tag}── step ${step} ───────────────────────────────`);
-    ctx.stepsUsed = step;
-
-    // token thrift: ตัดผล tool อันเก่าเก็บแค่หัวเหตุผลเดียวกันกับ "ช่วยไม่หาย" แต่ context เล็กลงเยอะ
-    trimToolResults(messages);
-
-    const inTok = specsTok + estTok(JSON.stringify(messages));
-    ctx.log(C.dim, `  ${tag}⛁ ~${inTok} tok in`);
-    ctx.tok += inTok;
-
-    const body = { model: CONFIG.model, messages, tools: tools2 };
-    if (temp != null) body.temperature = temp;
-
-    let msg, usageTok = 0;
-    if (onDelta) {
-      const r = await callLLMStream(body, onDelta, { signal, logger: ctx.log });
-      msg = r.msg; usageTok = r.usage ? r.usage.completion_tokens : 0;
-    } else {
-      msg = await callLLM(body, { signal, logger: ctx.log });
+    trimToolResults(messages, ctx.budget.reached(60), CONFIG.trimOldToolChars);
+    // Live skills can change the schema between steps.
+    const estimate = estTok(JSON.stringify(tools2)) + estTok(JSON.stringify(messages));
+    const reservation = await ctx.budget.reserve(estimate, signal);
+    if (!reservation) return stopForBudget(ctx);
+    let msg, usage;
+    try {
+      signal?.throwIfAborted();
+      ctx.stepsUsed = step;
+      ctx.log(C.dim, "\n" + tag + "── step " + step + " ───────────────────────────────");
+      const body = { model: CONFIG.model, messages, tools: tools2 };
+      if (temp != null) body.temperature = temp;
+      if (reservation.maxTokens !== undefined) body.max_tokens = reservation.maxTokens;
+      if (onDelta) {
+        ({ msg, usage } = await callLLMStream(body, onDelta, { signal, logger: ctx.log }));
+      } else {
+        msg = await callLLM(body, { signal, logger: ctx.log, onUsage: value => { usage = value; } });
+      }
+      const { input, output, hasIn, hasOut, estimated } = usageFor(estimate, msg, usage);
+      ctx.inputTok += input;
+      ctx.outputTok += output;
+      ctx.estimated ||= estimated;
+      ctx.tok += input + output;
+      reservation.settle(input + output);
+      const prefix = "  " + tag + "⛁ ";
+      ctx.log(C.dim, prefix + (hasIn ? "" : "~") + input + " tok in");
+      ctx.log(C.dim, prefix + (hasOut ? "" : "~") + output + " tok out");
+    } finally {
+      reservation.settle(); // Return unused capacity on cancellation or error.
     }
-    const outTok = usageTok || estTok(msg.content || "") + estTok(JSON.stringify(msg.tool_calls || []));
-    ctx.log(C.dim, `  ${tag}⛁ ~${outTok} tok out`);
-    ctx.tok += outTok;
+    if (ctx.budget.stopped) {
+      onDelta?.(null);
+      return stopForBudget(ctx);
+    }
 
     // สำคัญ: เก็บเฉพาะฟิลด์ที่ API ต้องการ (โมเดลบางตัวแอบแนบ field แปลกๆ มา)
     messages.push({
@@ -2509,7 +2599,20 @@ async function agentLoopCore(userTask, {
     if (msg.tool_calls?.length) {
       if (onDelta) onDelta(null); // ล้างข้อความค้างที่ไหลออกไปแล้วก่อน — รอบนี้ไม่ใช่คำตอบสุดท้าย
       ctx.log(C.yellow, `  ${tag}Model requests: ${msg.tool_calls.map((t) => t.function.name).join(", ")}`);
+      if (mainWork) {
+        if (step === 1) {
+          const goal = String(msg.content || "").trim().match(/^🎯 ([^\r\n]{1,160})$/u);
+          if (goal) ctx.log(C.dim, "◈ goal " + scrubSecrets(goal[1]));
+        }
+        const phase = Object.keys(WORK_PHASES).find(name => msg.tool_calls.some(tc => tc.function.name === name));
+        if (phase) ctx.log(C.dim, "◈ phase " + WORK_PHASES[phase]);
+      }
       const results = await runToolCalls(msg.tool_calls, ctx);
+      if (review) {
+        const status = review.finishBatch();
+        if (status) ctx.log(C.dim, "◈ check " + status);
+      }
+      if (ctx.budget.stopped) return stopForBudget(ctx);
       for (const r of results)
         messages.push({ role: "tool", tool_call_id: r.id, content: truncate(r.result, 8000) });
 
@@ -2525,7 +2628,7 @@ async function agentLoopCore(userTask, {
         if (saved) {
           ctx.log(C.green, `  ${tag}แผนบันทึกแล้ว — จบรอบรอผู้ใช้อนุมัติ`);
           ctx.outcome = ctx.errors.length ? "answered-with-errors" : "ok";
-          ctx.log(C.dim, `${tag}⛁ session total ~${ctx.tok} tok`);
+          ctx.log(C.dim, `${tag}⛁ session total ~${runStats(ctx).tok} tok`);
           return specMode
             ? "สเปกพร้อมอนุมัติแล้ว — กดปุ่มอนุมัติในแชตเพื่อให้ผมลงมือทำตามงาน"
             : "แผนพร้อมอนุมัติแล้ว — กดปุ่มอนุมัติในแชตเพื่อให้ผมลงมือทำตามแผน";
@@ -2537,7 +2640,7 @@ async function agentLoopCore(userTask, {
     //  กรณีที่ 2: ไม่มี tool call อีกแล้ว = โมเดลพร้อมตอบ -> เสร็จ
     // ---- GATE (รอบ #15): ยังตรวจงานที่มอบหมดไม่ครบ → บังคับให้ตรวจก่อนจบรอบ ----
     // ⚠️ parity: คู่กับ gate ใน Rust (agent/mod.rs)
-    const openTasks = (ctx.delegated || []).filter((d) => d.status === "open").map((d) => d.id);
+    const openTasks = ctx.delegated.filter(needsReview).map(d => d.id);
     if (openTasks.length) {
       if (ctx.gateHits < MAX_GATE_HITS) {
         ctx.gateHits += 1;
@@ -2549,7 +2652,7 @@ async function agentLoopCore(userTask, {
         continue; // ไม่จบรอบ — ต้องตรวจงานให้ครบก่อน
       }
       // เกิน cap → ปิดงานค้างเป็น escalate แล้วจบรอบ (กันวนไม่จบ)
-      for (const d of ctx.delegated) if (d.status === "open") d.status = "escalated";
+      for (const d of ctx.delegated) if (needsReview(d)) transitionTask(ctx, d, "escalated");
       ctx.log(C.red, `  ⚠️ gate: ตรวจงานค้างเกิน ${MAX_GATE_HITS} ครั้ง → escalate แล้วจบรอบ: ${openTasks.join(", ")}`);
     }
     // ---- RE-PLAN GATE (รอบ #17): มีงานที่ escalate → บังคับให้ main ระบุแผนใหม่ก่อนจบรอบ ----
@@ -2564,30 +2667,72 @@ async function agentLoopCore(userTask, {
       });
       continue; // ไม่จบรอบ — ต้องระบุแผนใหม่ก่อน
     }
+    const gap = review?.gap();
+    if (gap && !review.prompted && step < maxSteps && trusted &&
+        tools2.some(t => t.function.name === "run_command") && !signal?.aborted) {
+      review.prompted = true;
+      onDelta?.(null);
+      ctx.log(C.dim, "◈ phase กำลังทบทวนผลตรวจและสิ่งที่ยังขาด");
+      messages.push({ role: "user", content: "[verify-edits] ยังไม่มีผลรันหลังแก้ล่าสุดหรือมีคำสั่งที่ไม่ผ่าน ตรวจผลเดิม แก้สาเหตุในขอบเขตงานถ้าจำเป็น แล้วรันคำสั่งตรวจที่เกี่ยวข้องแยกจากการแก้ไฟล์ ตรวจซ้ำรายการที่ล้มเหลวถ้าปลอดภัย เคารพข้อห้ามของผู้ใช้ หากทำไม่ได้ให้บอกข้อจำกัด ห้ามอ้างว่าผ่าน" });
+      continue;
+    }
+    if (gap) {
+      ctx.log(C.yellow, "◈ check " + gap);
+      ctx.outcome = "answered-with-errors";
+      return "ข้อจำกัดในการตรวจงาน — " + gap + "\n\n" + (msg.content || "");
+    }
     if (!noBanner) {
       ctx.log(C.green, "\n══════════ FINAL ANSWER ══════════\n");
     }
     ctx.outcome = ctx.errors.length ? "answered-with-errors" : "ok";
-    ctx.log(C.dim, `${tag}⛁ session total ~${ctx.tok} tok`);
+    ctx.log(C.dim, `${tag}⛁ session total ~${runStats(ctx).tok} tok`);
     return msg.content;
   }
   // ถ้าวนครบ maxSteps แล้วยังต้องการ tool อยู่ = ปลอดภัยกว่าหยุด
   const stopMsg = `Stopped: reached max steps (${maxSteps}).`;
   ctx.log(C.red, `\n${tag}Reached maxSteps (${maxSteps}) — stopping to avoid runaway loop.`);
   ctx.outcome = "maxsteps";
-  ctx.log(C.dim, `${tag}⛁ session total ~${ctx.tok} tok`);
+  ctx.log(C.dim, `${tag}⛁ session total ~${runStats(ctx).tok} tok`);
   return stopMsg;
 }
 
 // ปิดงาน Circuit 1: บันทึก event + (ถ้ามี error) สะท้อนแบบ 1 LLM call — fire-and-forget ไม่กระทบผู้ใช้
-let LAST_CTX = null; // ctx ของรันล่าสุด (ให้ wrapper จัดการตอน throw กลางทาง)
+function newRun(parent = null, limit = 0) {
+  return {
+    runId: crypto.randomUUID(), parentRunId: parent?.runId ?? null,
+    budget: parent?.budget ?? new TokenBudget(limit),
+    inputTok: 0, outputTok: 0, estimated: false,
+    tok: 0, errors: [], tools: {}, stepsUsed: 0, outcome: null, t0: Date.now(),
+    children: [], checkpointIds: [], written: new Map(),
+    // The main run owns pins until all its verification decisions are complete.
+    pins: parent?.pins ?? new Set(),
+    parent,
+  };
+}
+
+function runStats(ctx) {
+  const { tok: ownTok = 0, children = [] } = ctx;
+  const childTok = children.reduce((sum, child) => sum + child.tok, 0);
+  const inputTok = children.reduce((sum, child) => sum + child.inputTok, ctx.inputTok || 0);
+  const outputTok = children.reduce((sum, child) => sum + child.outputTok, ctx.outputTok || 0);
+  const estimated = !!ctx.estimated || children.some(child => child.estimated);
+  return { ownTok, childTok, tok: ownTok + childTok, inputTok, outputTok,
+    tokenBudget: ctx.budget?.limit || 0, estimated, children };
+
+}
 
 function finalizeLearning(ctx, userTask, depth) {
-  if (depth !== 0 || !ctx) return;
-  try {
-    if (!ctx.outcome) ctx.outcome = ctx.signal?.aborted ? "stopped" : "crashed";
-  } catch {}
-  try { LAST_LEARN = Promise.all([learnFromRun(ctx, userTask), learnEvalFromRun(ctx, userTask, depth)]); } catch { /* ห้ามพังเพราะสะท้อน */ }
+  ctx.outcome ||= ctx.signal?.aborted ? "stopped" : "crashed";
+  if (ctx.parent) {
+    ctx.parent.children.push({
+      runId: ctx.runId, parentRunId: ctx.parentRunId, steps: ctx.stepsUsed,
+      tools: ctx.tools, outcome: ctx.outcome, ...runStats(ctx),
+    });
+  }
+  if (depth !== 0) return;
+  const pending = Promise.allSettled([learnFromRun(ctx, userTask), learnEvalFromRun(ctx, userTask, depth)]);
+  pendingLearning.add(pending);
+  pending.then(() => pendingLearning.delete(pending));
 }
 
 // ===============================================================
@@ -2690,7 +2835,7 @@ function compressTask(task) {
 }
 
 // agentLoop = agentLoopCore + Circuit 1 learn-hook ที่ห้ามพลาด (จับทั้ง return ปกติและ throw เช่น กด Stop)
-async function agentLoop(userTask, opts = {}) {
+async function agentLoop(userTask, opts = {}, ctx = newRun(null, opts.tokenBudget)) {
   const depth = opts.depth ?? 0;
   // ⚠️ parity กับ Rust: คู่กับ commands.rs → agent_loop
   //   - บีบอัดงานก่อน (ครั้งเดียว)
@@ -2702,26 +2847,28 @@ async function agentLoop(userTask, opts = {}) {
     try { opts.onLog(compressed.note); } catch { /* ห้ามพังเพราะ log */ }
   }
   try {
-    return await agentLoopCore(compressed.text, opts);
+    return await agentLoopCore(compressed.text, opts, ctx);
   } finally {
-    try { finalizeLearning(depth === 0 ? LAST_CTX : null, compressed.text, depth); } catch { /* ไม่มีข้อผิดพลาดจากการเรียนรู้ */ }
+    if (!ctx.parent) {
+      for (const d of ctx.delegated || []) {
+        if (needsReview(d)) transitionTask(ctx, d, "escalated");
+      }
+      releasePins(ctx.pins);
+      const { ownTok, childTok, tok, tokenBudget } = runStats(ctx);
+      ctx.log?.(C.dim, "⛁ usage main=" + ownTok + " sub=" + childTok + " total=" + tok + " budget=" + tokenBudget);
+    }
+    try { finalizeLearning(ctx, compressed.text, depth); } catch { /* ไม่มีข้อผิดพลาดจากการเรียนรู้ */ }
   }
 }
 
-// ตัด chicken feed เก่า: tool message ยกเว้น 2 ทีล่าสุด → เหลือหัวสั้น ๆ
-function trimToolResults(messages) {
-  const idx = [];
-  messages.forEach((m, i) => { if (m.role === "tool") idx.push(i); });
-  const keepFrom = idx.length - CONFIG.keepToolResults;
-  for (let k = 0; k < keepFrom; k++) {
-    const i = idx[k];
-    if (messages[i].content.length > CONFIG.trimOldToolChars) {
-      messages[i] = {
-        ...messages[i],
-        content: messages[i].content.slice(0, CONFIG.trimOldToolChars) + " …[trimmed to save context]",
-      };
-    }
-  }
+function stopForBudget(ctx) {
+  ctx.outcome = "budget";
+  const pending = ctx.delegated.filter(t => t.status !== "passed").map(t => t.id + " (" + t.status + ")");
+  const remaining = pending.length ? "งานที่ต้องตรวจต่อ " + pending.join(", ") : "ยังต้องตรวจผลงานหลัก";
+  const note = "Stopped: token budget — หยุดตามงบโทเคนหลัง " + ctx.stepsUsed + " ขั้นตอน ใช้ " +
+    ctx.budget.used + " จาก " + ctx.budget.limit + " โทเคน · " + remaining + " · เก็บไฟล์ที่แก้ไว้เพื่อให้ตรวจต่อ";
+  ctx.log(C.yellow, note);
+  return note;
 }
 
 // ---------------------------------------------------------------
@@ -2734,6 +2881,53 @@ function trimToolResults(messages) {
 // — คู่กับ READ_ONLY_TOOLS ใน desktop/src-tauri/src/agent/tools.rs
 const READ_ONLY_TOOLS = ["file_read", "file_grep", "file_list", "web_search", "web_fetch", "calculator", "js_eval", "memory_recall"];
 function isReadOnlyTool(name) { return READ_ONLY_TOOLS.includes(name); }
+
+const WORK_PHASES = {
+  "run_command": "กำลังรันคำสั่ง",
+  "file_edit": "กำลังแก้ไขไฟล์",
+  "file_write": "กำลังเขียนไฟล์",
+  "task_verify": "กำลังตรวจงานย่อย",
+  "research_subagent": "กำลังมอบหมายงานย่อย",
+  "web_search": "กำลังค้นหาแหล่งข้อมูล",
+  "web_fetch": "กำลังอ่านแหล่งข้อมูล",
+  "file_grep": "กำลังค้นหาในโปรเจกต์",
+  "file_read": "กำลังอ่านไฟล์",
+  "save_plan": "กำลังบันทึกแผน"
+};
+
+// Parallel commands can observe the pre-edit file. Only subsequent batches count.
+class EditReview {
+  edited = false;
+  changed = false;
+  fresh = false;
+  failed = new Set();
+  batch = [];
+  prompted = false;
+  write() { this.changed = true; }
+  record({ cmd, code }) {
+    // Listing files / printing a value is not evidence of a check.
+    if (/^(?:(?:echo|printf|pwd|ls|cat|head|tail|whoami|which|true|env|dir|cd)(?:\s|$)|git\s+(?:status|log|branch)(?:\s|$)|\S+\s+(?:--version|-v)$)/i.test(cmd.trim())) return;
+    this.batch.push({ cmd, code });
+  }
+  gap() {
+    if (!this.edited) return "";
+    return this.failed.size ? "ยังมีคำสั่งที่ไม่ผ่านและยังไม่ได้รันซ้ำจนสำเร็จ" : !this.fresh ? "ยังไม่มีผลรันคำสั่งตรวจหลังแก้ไฟล์ล่าสุด" : "";
+  }
+  finishBatch() {
+    if (!this.changed && !this.batch.length) return "";
+    if (this.changed) {
+      this.edited = true;
+      this.fresh = false;
+    } else {
+      this.fresh = this.edited;
+      for (const run of this.batch) if (run.code === 0) this.failed.delete(run.cmd);
+    }
+    for (const run of this.batch) if (run.code !== 0) this.failed.add(run.cmd);
+    this.batch = [];
+    this.changed = false;
+    return this.edited ? this.gap() || "คำสั่งหลังแก้ไฟล์จบด้วย exit 0" : "";
+  }
+}
 
 async function runToolCalls(toolCalls, ctx) {
   const parsed = toolCalls.map((tc) => {
@@ -2757,7 +2951,7 @@ async function runToolCalls(toolCalls, ctx) {
     }
     let result;
     try {
-      checkpointBefore(tc.function.name, args, ctx); // Tier 1: snapshot ก่อนแตะไฟล์ (ห้ามทำ run พัง — จับ error ข้างในแล้ว)
+      if (!ctx.parent && tc.function.name === "run_command") checkpointBefore(tc.function.name, args, ctx);
       result = await runTool(tc.function.name, args, ctx);
       // ---- STREAMING TOOL-OUTPUT: ส่งผล tool ออกไปทีละตัวทันที ----
       // ผู้ใช้เห็นผลลัพธ์ของแต่ละ tool ขณะที่ยังรันอยู่ ไม่ต้องรอจนจบ
@@ -2789,16 +2983,24 @@ async function main() {
   // CLI: โชว์ playbook/evals ที่ agent เรียนไว้โดยไม่เสียค่า token (ไม่ต้องมี key)
   if (process.argv.includes("--evals")) return printEvals();
   if (process.argv.includes("--playbook")) return printPlaybook();
+  const args = process.argv.slice(2);
+  const pos = args.indexOf("--token-budget");
+  if (pos >= 0 && args[pos + 1] == null) throw new Error("Missing --token-budget value");
+  const tokenBudget = parseTokenBudget(pos >= 0 ? args.splice(pos, 2)[1] : process.env.AGENT_TOKEN_BUDGET);
   CONFIG.apiKey = await getApiKey();
-  const task = process.argv.slice(2).join(" ");
+  let task = args.join(" ");
   if (!task) {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     task = await new Promise((r) => rl.question("Research topic: ", r));
     rl.close();
   }
-  const answer = await agentLoop(task, { depth: 0 });
+  const answer = await agentLoop(task, { depth: 0, tokenBudget });
   console.log(answer);
-  await Promise.race([LAST_LEARN, sleep(15000)]); // ให้ reflector เขียน playbook ลงไฟล์เสร็จก่อนปิด
+  // A completed reflection must not keep the CLI alive for the timeout.
+  let timer;
+  try {
+    await Promise.race([whenLearned(), new Promise(resolve => { timer = setTimeout(resolve, 15000); })]);
+  } finally { clearTimeout(timer); }
 }
 
 // ----- รันโหมด CLI เฉพาะเมื่อถูกเรียกตรงๆ เช่น `node research-agent.js ...`
@@ -2810,4 +3012,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, loadPlaybookFor, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, loadEvalsFor, evalSummary, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, scopeKey, scopeDir, scopePath, SYSTEM_PROMPT, CODE_SYSTEM_PROMPT, MEMBER_CODE_SYSTEM_PROMPT, TOOL_SPECS, PROJECT_READ_TOOLS, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned: () => LAST_LEARN, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC, DELEGATE_RULES, SUB_RULES, SUB_SYSTEM_PROMPT, parseAccept, checkScope, runMachineCheck, buildReport, normalizeRel, revertCheckpoints, READ_ONLY_TOOLS, isReadOnlyTool };
+module.exports = { EditReview, CONFIG, agentLoop, compressTask, prepareSessionHistory, getApiKey, log, C, truncate, readSlice, toolFileRead, listRootEntries, projectBlock, repeatWarning, loadPlaybookForTask, addRule, loadPlaybook, loadPlaybookFor, playbookSummary, reflectOnRun, learnFromRun, getTools, CODE_TOOLS, SUBAGENT_TOOLS, loadSkills, loadEvalsForTask, addEval, loadEvals, loadEvalsFor, evalSummary, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, scopeKey, scopeDir, scopePath, SYSTEM_PROMPT, CODE_SYSTEM_PROMPT, MEMBER_CODE_SYSTEM_PROMPT, TOOL_SPECS, PROJECT_READ_TOOLS, AGENTS_FILE, PLAN_FILE, loadPlan, getToolsPlanSpec: PLAN_SPECS, loadCkpts, checkpointBefore, restoreCheckpoint, diffCheckpoint, diffText, whenLearned, affect, affectLlm, relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC, DELEGATE_RULES, SUB_RULES, SUB_SYSTEM_PROMPT, parseAccept, checkScope, runMachineCheck, buildReport, normalizeRel, revertCheckpoints, READ_ONLY_TOOLS, isReadOnlyTool };

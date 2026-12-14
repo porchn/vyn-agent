@@ -1,20 +1,11 @@
 /**
  * test-member.js — ทดสอบ v17 ระบบสมาชิกจริง (สมัครเอง/โปรไฟล์/เปลี่ยนรหัส/key ส่วนตัว/โปรเจคต่อคน)
- * รัน server จริงบน 8787 (ไม่ปิด process อื่น) + state files ชั่วคราว — ไม่แตะข้อมูลผู้ใช้
+ * รัน server จริงบนพอร์ตชั่วคราว + state files ชั่วคราว — ไม่แตะข้อมูลผู้ใช้
  * R20: ตรวจว่า run ของ member ที่มี key ส่วนตัว → Bearer โดนส่งด้วย key ของคนนั้น (ไม่ใช่ key หลัก)
  */
-const os = require("node:os"), path = require("node:path"), fs = require("node:fs");
-const { execFileSync } = require("node:child_process");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "member-test-"));
+const { tmp: TMP, initGitFixture } = require("./tests/test-env.js");
+const path = require("node:path"), fs = require("node:fs");
 process.env.OPENROUTER_API_KEY = "sk-or-v1-server-default-key-mock0000000000";
-process.env.AGENT_USERS_FILE = path.join(TMP, "users.json");
-process.env.AGENT_SESSIONS_FILE = path.join(TMP, "sessions.json");
-process.env.AGENT_WORKSPACES_FILE = path.join(TMP, "ws.json");
-process.env.AGENT_WORKSPACE_ROOT = path.join(TMP, "member-workspaces");
-fs.mkdirSync(process.env.AGENT_WORKSPACE_ROOT, { recursive: true });
-process.env.AGENT_EVENTS_FILE = path.join(TMP, "events.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = path.join(TMP, "playbook.json");
-process.env.AGENT_EVALS_FILE = path.join(TMP, "evals.json");
 // ปิด eval/ckpt อัตโนมัติ — โฟกัสสมาชิก
 process.env.AGENT_NO_EVALS = "1";
 process.env.AGENT_NO_CHECKPOINTS = "1";
@@ -57,8 +48,7 @@ global.fetch = async (url, opts = {}) => {
   return realFetch(url, opts);
 };
 
-// ไม่ปิด server ที่ผู้ใช้อาจกำลังใช้งานอยู่ — หากพอร์ตชนให้หยุดและแจ้งแทน
-require("./server.js");
+let BASE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const results = [];
@@ -66,16 +56,16 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok }); console.
 let cookieAdmin = "", cookieMember = "";
 
 async function post(u, body, ck) {
-  const r = await fetch("http://localhost:8787" + u, { method: "POST", headers: { "Content-Type": "application/json", ...(ck ? { cookie: ck } : {}) }, body: JSON.stringify(body) });
+  const r = await fetch(BASE + u, { method: "POST", headers: { "Content-Type": "application/json", ...(ck ? { cookie: ck } : {}) }, body: JSON.stringify(body) });
   return { s: r.status, j: await r.json().catch(() => ({})), h: r.headers };
 }
 async function get(u, ck) {
-  const r = await fetch("http://localhost:8787" + u, { headers: ck ? { cookie: ck } : {} });
+  const r = await fetch(BASE + u, { headers: ck ? { cookie: ck } : {} });
   return { s: r.status, j: await r.json().catch(() => ({})) };
 }
 
 (async () => {
-  await sleep(800); // รอ server boot
+  BASE = await require("./tests/test-env.js").startTestServer();
 
   // R1 guard: /api/* ยังถูกบังคับ login
   const g = await get("/api/checkpoints");
@@ -134,12 +124,7 @@ async function get(u, ck) {
   // โปรเจคต่อสมาชิก — ใช้โฟลเดอร์คนละโฟลเดอร์ (dedupe ตัวเดียวกัน → 400 ตามดีไซน์)
   const WS_ADMIN = path.join(TMP, "ws-admin"), WS_MEMBER = path.join(TMP, "ws-member");
   fs.mkdirSync(WS_ADMIN); fs.mkdirSync(WS_MEMBER);
-  execFileSync("git", ["init", "--quiet"], { cwd: WS_ADMIN, windowsHide: true });
-  execFileSync("git", ["config", "user.name", "Member Test"], { cwd: WS_ADMIN, windowsHide: true });
-  execFileSync("git", ["config", "user.email", "member-test@example.invalid"], { cwd: WS_ADMIN, windowsHide: true });
-  fs.writeFileSync(path.join(WS_ADMIN, "README.md"), "workspace test\n");
-  execFileSync("git", ["add", "README.md"], { cwd: WS_ADMIN, windowsHide: true });
-  execFileSync("git", ["commit", "--quiet", "-m", "test"], { cwd: WS_ADMIN, windowsHide: true });
+  initGitFixture(WS_ADMIN, { "README.md": "workspace test\n" });
   const wsAdd = await post("/api/workspaces", { dir: WS_ADMIN }, cookieAdmin);
   check("R16 admin เพิ่ม workspace → 200 + owner=admin", wsAdd.s === 200 && (wsAdd.j.workspace?.owner === "owner" || !wsAdd.j.error), JSON.stringify(wsAdd.j));
   const adminList = (await get("/api/workspaces", cookieAdmin)).j.workspaces || [];
@@ -172,7 +157,7 @@ async function get(u, ck) {
 
   // R20: run ของ member ใช้ Bearer = key ของ member
   bearerSeen.length = 0;
-  const ask = await fetch("http://localhost:8787/api/ask", { method: "POST", headers: { "Content-Type": "application/json", cookie: cookieMember }, body: JSON.stringify({ task: "KEY BEARER TEST", mode: "code" }) });
+  const ask = await fetch(BASE + "/api/ask", { method: "POST", headers: { "Content-Type": "application/json", cookie: cookieMember }, body: JSON.stringify({ task: "KEY BEARER TEST", mode: "code" }) });
   const text = await ask.text();
   await sleep(400);
   const llmAuth = bearerSeen.filter((b) => typeof b.auth === "string" && (!b.model || !String(b.model).endsWith(":online"))).map((b) => b.auth);
@@ -181,18 +166,17 @@ async function get(u, ck) {
   // ที่สำคัญ: ไม่ใช่ key หลักเครื่อง
   check("R20a Bearer ≠ key หลักเครื่อง", llmAuth.length && llmAuth.some((a) => a.includes("member-private")), "ok");
   check("R21 member ไม่มี run_command/tool_create", toolListsSeen.some((names) => !names.includes("run_command") && !names.includes("tool_create")), JSON.stringify(toolListsSeen.at(-1)));
-  const forcedCommand = await fetch("http://localhost:8787/api/ask", { method: "POST", headers: { "Content-Type": "application/json", cookie: cookieMember }, body: JSON.stringify({ task: "FORCE_MEMBER_COMMAND", mode: "code" }) });
+  const forcedCommand = await fetch(BASE + "/api/ask", { method: "POST", headers: { "Content-Type": "application/json", cookie: cookieMember }, body: JSON.stringify({ task: "FORCE_MEMBER_COMMAND", mode: "code" }) });
   await forcedCommand.text();
   check("R21a runtime ปฏิเสธ run_command ที่สมาชิกบังคับเรียก", toolResultsSeen.some((result) => result.includes("admins only")), toolResultsSeen.at(-1));
   toolListsSeen.length = 0;
-  const adminAsk = await fetch("http://localhost:8787/api/ask", { method: "POST", headers: { "Content-Type": "application/json", cookie: cookieAdmin }, body: JSON.stringify({ task: "ADMIN TOOL ACCESS", mode: "code" }) });
+  const adminAsk = await fetch(BASE + "/api/ask", { method: "POST", headers: { "Content-Type": "application/json", cookie: cookieAdmin }, body: JSON.stringify({ task: "ADMIN TOOL ACCESS", mode: "code" }) });
   await adminAsk.text();
   check("R22 admin ยังใช้ run_command/tool_create ได้", toolListsSeen.some((names) => names.includes("run_command") && names.includes("tool_create")), JSON.stringify(toolListsSeen.at(-1)));
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\nผ่าน ${results.length - failed.length}/${results.length}`);
-  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
   if (failed.length) { failed.forEach((f) => console.log("  FAIL: " + f.name)); process.exit(1); }
   console.log("ทุกข้อผ่าน ✓");
   process.exit(0);
-})().catch((e) => { console.error("FATAL:", e); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} process.exit(1); });
+})().catch((e) => { console.error("FATAL:", e); process.exit(1); });

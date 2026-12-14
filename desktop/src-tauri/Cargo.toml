@@ -1,7 +1,7 @@
 [package]
 name = "thai-agentic"
 version = "0.1.0"
-description = "Compounding AI agent — Rust desktop app (port of thai-agentic Node.js engine)"
+description = "Vyn Agent — desktop AI assistant"
 authors = ["porchn chin"]
 edition = "2021"
 rust-version = "1.77"

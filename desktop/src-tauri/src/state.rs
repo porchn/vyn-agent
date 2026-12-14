@@ -201,6 +201,7 @@ pub fn scope_key(root: &Path) -> String {
 // ---------------------------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunEvent {
+    #[serde(alias = "runId")]
     pub run_id: String,
     pub ts: u64,
     pub task: String,
@@ -211,6 +212,18 @@ pub struct RunEvent {
     pub errors: Vec<String>,
     #[serde(default)]
     pub tok: u64,
+    #[serde(default, rename = "ownTok")]
+    pub own_tok: u64,
+    #[serde(default, rename = "childTok")]
+    pub child_tok: u64,
+    #[serde(default, rename = "inputTok")]
+    pub input_tok: u64,
+    #[serde(default, rename = "outputTok")]
+    pub output_tok: u64,
+    #[serde(default, rename = "tokenBudget")]
+    pub token_budget: u64,
+    #[serde(default)]
+    pub estimated: bool,
     pub model: String,
 }
 
@@ -558,6 +571,7 @@ impl Store {
     pub fn append_event(&self, ev: &RunEvent) -> Result<()> {
         let line = serde_json::to_string(ev)?;
         use std::io::Write;
+        std::fs::create_dir_all(&self.dir)?;
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

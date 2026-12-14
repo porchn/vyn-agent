@@ -148,6 +148,7 @@ pub struct ToolCtx {
     pub live_specs: Arc<parking_lot::Mutex<Vec<Value>>>,
     /// รอบ #15: ไฟล์ที่ sub-agent ปัจจุบันแก้ได้ (None = ไม่จำกัด)
     pub scope: Option<Vec<String>>,
+    pub written: Arc<parking_lot::Mutex<super::checkpoint::WrittenFiles>>,
 }
 
 impl ToolCtx {
@@ -628,6 +629,9 @@ fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&abs, &content)?;
+    if ctx.depth > 0 {
+        ctx.written.lock().record(&abs, content.as_bytes());
+    }
     let name = abs
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -695,6 +699,9 @@ fn tool_file_edit(args: &Value, ctx: &ToolCtx) -> Result<String> {
         text.replacen(&old_str, &new_str, 1)
     };
     std::fs::write(&abs, &updated)?;
+    if ctx.depth > 0 {
+        ctx.written.lock().record(&abs, updated.as_bytes());
+    }
     let replaced = if replace_all { count } else { 1 };
     Ok(format!(
         "Edited {}: replaced {} occurrence{} ({} → {} chars)",

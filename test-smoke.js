@@ -14,88 +14,63 @@
  * exit code: 0 = ผ่าน / 1 = ไม่ผ่าน
  */
 
-process.env.OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || "sk-smoke-test-placeholder";
+require("./tests/test-env.js");
 process.env.AGENT_NO_AUTH = "1"; // v16: smoke ไม่ทำ login — ปิด auth ให้ /api/* เดินเลย
 
-const { spawn } = require("node:child_process");
+const { fork } = require("node:child_process");
 const path = require("node:path");
 
-const PORT = 8787;
+const offline = process.argv.includes("--offline");
 const results = [];
 function check(name, ok, detail) {
   results.push({ name, ok: !!ok });
   console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${detail ? "  — " + detail : ""}`);
 }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// รอให้ server ฟังพอร์ต
-async function waitForServer(timeoutMs = 20000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const r = await fetch(`http://localhost:${PORT}/`);
-      if (r.ok) return true;
-    } catch {}
-    await sleep(300);
-  }
-  return false;
-}
+// A child reports its own assigned port, so this test cannot hit another server.
+const child = fork(path.join(__dirname, "tests", "smoke-server.js"), offline ? ["--offline"] : [], {
+  cwd: __dirname, windowsHide: true,
+});
+process.once("exit", () => child.kill());
+const finish = code => process.exit(code);
 
 (async () => {
-  // กันกลืน server ของ developer: ถ้าพอร์ตถูกใช้อยู่แล้ว "ก่อน" spawn → แจ้งและยอมแพ้ ไม่เชื่อผลปลอม
-  try {
-    const pre = await fetch(`http://localhost:${PORT}/`);
-    if (pre.ok) {
-      console.log(`  FAIL  พอร์ต ${PORT} มี server รันอยู่แล้ว (อาจเป็น dev server)`);
-      console.log("        → ปิด dev server ก่อน (หรือเปลี่ยน PORT ในไฟล์นี้) แล้วรัน smoke test ใหม่");
-      process.exit(1);
-    }
-  } catch {} // ยังว่าง = ปกติ
-
-  const child = spawn(process.execPath, [path.join(__dirname, "server.js")], {
-    cwd: __dirname, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  const BASE = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("server startup timeout")), 20000);
+    child.once("error", reject);
+    child.once("exit", code => reject(new Error("server exited: " + code)));
+    child.once("message", url => { clearTimeout(timeout); resolve(url); });
   });
-  let serverOut = "";
-  child.stdout.on("data", (d) => { serverOut += d.toString(); });
-  child.stderr.on("data", (d) => { serverOut += d.toString(); });
-
-  const finish = (code) => {
-    try { child.kill(); } catch {}
-    process.exit(code);
-  };
-
-  const up = await waitForServer();
-  if (!up) {
-    console.log("  FAIL  server ไม่ยอมฟังพอร์ต " + PORT);
-    console.log(serverOut);
-    finish(1);
-  }
-  console.log("  server boot: OK");
+  console.log("  server boot: OK", offline ? "(offline model fixture)" : "(live model list)");
 
   // 1) หน้า UI
-  const page = await fetch(`http://localhost:${PORT}/`);
+  const page = await fetch(`${BASE}/`);
   const html = await page.text();
-  check("1 GET / → 200 + หน้า UI", page.status === 200 && html.includes("Research Agent"),
+  check("1 GET / → 200 + หน้า UI", page.status === 200 && html.includes("<title>Vyn Agent</title>") && html.includes('href="/agent.svg"'),
     "status=" + page.status);
 
+  const logo = await fetch(BASE + "/agent.svg");
+  check("1b GET /agent.svg", logo.ok && logo.headers.get("content-type") === "image/svg+xml" && (await logo.text()).includes("<svg"));
+
   // 2) รายการโมเดล
-  const mr = await fetch(`http://localhost:${PORT}/api/models`);
+  const mr = await fetch(`${BASE}/api/models`);
   const mj = await mr.json();
-  check("2 GET /api/models → 200 + มีโมเดล", mr.status === 200 && Array.isArray(mj.models) && mj.models.length > 0,
+  check("2 GET /api/models → 200 + มีโมเดล", mr.status === 200 && Array.isArray(mj.models) && mj.models.length > 0 &&
+    (!offline || (mj.models[0].id === "fixture/model" && mj.models[0].tools && mj.models[0].free)),
     `status=${mr.status} models=${mj.models ? mj.models.length : "?"}`);
 
   // 3) route ที่ไม่รู้จัก
-  const nr = await fetch(`http://localhost:${PORT}/definitely-not-a-route`);
+  const nr = await fetch(`${BASE}/definitely-not-a-route`);
   check("3 route ไม่รู้จัก → 404", nr.status === 404, "status=" + nr.status);
 
   // 4) POST /api/ask ที่ไม่มี task → 400
-  const ar = await fetch(`http://localhost:${PORT}/api/ask`, {
+  const ar = await fetch(`${BASE}/api/ask`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
   });
   check("4 POST /api/ask ไม่มี task → 400", ar.status === 400, "status=" + ar.status);
 
   // 5) POST /api/ask ที่ body มั่ว → ต้องไม่ 500
-  const br = await fetch(`http://localhost:${PORT}/api/ask`, {
+  const br = await fetch(`${BASE}/api/ask`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{not json",
   });
   check("5 POST /api/ask body มั่ว → 400 (ไม่ใช่ 500)", br.status === 400, "status=" + br.status);

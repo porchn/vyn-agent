@@ -7,18 +7,7 @@
  * ข้อ 5: run ที่มี error / สั้นเกิน / AGENT_NO_EVALS=1 → ไม่สร้าง eval
  * offline world ทั้งหมด (mock fetch + tmp state files) — ไม่เสีย cost
  */
-process.env.OPENROUTER_API_KEY = "sk-or-v1-mock-test-key-0000000000000000";
-const os = require("node:os"), path = require("node:path"), fs = require("node:fs");
-process.env.AGENT_EVENTS_FILE = path.join(os.tmpdir(), "eval-test-events.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = path.join(os.tmpdir(), "eval-test-playbook.json");
-process.env.AGENT_EVALS_FILE = path.join(os.tmpdir(), "eval-test-evals.json");
-process.env.AGENT_SKILLS_FILE = path.join(os.tmpdir(), "eval-test-skills.json");
-// รอบ #13: eval แยกต่อ scope ของโปรเจค → ชี้ scope dir ไปที่ tmp
-const SCOPE_DIR = path.join(os.tmpdir(), "eval-test-projects");
-process.env.AGENT_SCOPE_DIR = SCOPE_DIR;
-const ROOT = os.tmpdir(); // root ของ "โปรเจค" ใน test นี้
-try { fs.rmSync(SCOPE_DIR, { recursive: true, force: true }); } catch {}
-try { fs.unlinkSync(process.env.AGENT_EVALS_FILE); } catch {}
+const { project: ROOT } = require("./tests/test-env.js");
 
 const { CONFIG, agentLoop, evalSummary, loadEvalsFor } = require("./research-agent.js");
 CONFIG.apiKey = "mock";

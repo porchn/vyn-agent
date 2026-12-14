@@ -19,6 +19,7 @@ import type {
   Workspace,
 } from "./types";
 import { DEFAULT_SETTINGS, DEFAULT_WS_ID } from "./types";
+import { tallyTokens } from "./lib/tokenBudget";
 
 const LS_SETTINGS = "ra_set";
 const LS_SESSIONS = "ra_sessions";
@@ -82,7 +83,6 @@ function isUnder(path: string, parent: string): boolean {
 
 function emptyCounts() {
   return {
-    steps: 0,
     tokens: 0,
     errors: 0,
     queued: 0,
@@ -120,6 +120,8 @@ export interface StoreState {
   running: boolean;
   /** id ของทุกแชทที่กำลังรัน — แชทแยกจากกัน จึงรันพร้อมกันได้ */
   runningSessions: string[];
+  activeSubagents: Map<string, Set<string>>;
+  stoppingSessionId: string | null;
   /** id ของทุกแชทที่รอคิว (Rust รันได้ทีละงาน + คิวลึก 1) */
   queuedSessions: string[];
   plan: PlanPayload | null;
@@ -152,6 +154,10 @@ export interface StoreState {
   } | null;
 }
 
+export function isAgentBusy(state: StoreState): boolean {
+  return state.runningSessions.length > 0 || state.queuedSessions.length > 0;
+}
+
 type Listener = () => void;
 
 class Store {
@@ -164,6 +170,8 @@ class Store {
     workspaces: [],
     running: false,
     runningSessions: [],
+    activeSubagents: new Map(),
+    stoppingSessionId: null,
     queuedSessions: [],
     plan: null,
     error: null,
@@ -196,6 +204,7 @@ class Store {
    *  ผูกตั้งแต่ตอนส่ง (ก่อน Rust ตอบ) → event แรกก็ถูกผูกถูกแชทเสมอ
    *  เดิมเดาแบบ FIFO → พังเมื่อรันพร้อมกันหลายแชท (runId ของแชท B อาจมาก่อน A) */
   private runOwner = new Map<string, string>();
+  private startingRun: Promise<string> | null = null;
   /** activity (ตัวนับสถานะ) ของแต่ละแชท — แยกกัน ไม่ปนข้ามแชท */
   private activityBySession = new Map<string, Extract<ChatEntry, { kind: "activity" }>>();
   /** คำตอบที่กำลัง stream ของแต่ละแชท */
@@ -253,11 +262,12 @@ class Store {
       }
       const raw = localStorage.getItem(LS_SETTINGS);
       if (raw) {
-        const s = JSON.parse(raw);
-        const merged = { ...DEFAULT_SETTINGS, ...s };
-        // รอบ 14 — ตัด "โมเดลอ่านอารมณ์" (AFFECT ใช้โมเดลหลักเสมอ) → ล้างค่าเก่าที่ค้างใน localStorage
-        delete (merged as Record<string, unknown>).affectModel;
-        this.state.settings = merged;
+        // Restore only current settings. Older clients persisted per-run limits here.
+        const saved = JSON.parse(raw);
+        const known = Object.entries(saved ?? {}).filter(([key]) =>
+          Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)
+        );
+        this.state.settings = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) };
       }
       const sraw = localStorage.getItem(LS_SESSIONS);
       if (sraw) {
@@ -334,7 +344,8 @@ class Store {
 
   // ---- settings ----
   updateSettings(patch: Partial<Settings>) {
-    this.set({ settings: { ...this.state.settings, ...patch } });
+    const settings = { ...this.state.settings, ...patch };
+    this.set({ settings });
   }
 
   async addWorkspace(dir: string) {
@@ -847,6 +858,7 @@ class Store {
   }
 
   deleteSession(id: string) {
+    if (this.statusOf(id)) return;
     const sessions = this.state.sessions.filter((s) => s.id !== id);
     const list = sessions.length ? sessions : [this.newSession()];
     // ล้างสถานะของแชทที่ลบออกด้วย (ไม่ให้ event ค้างวิ่งเข้าแชทที่ไม่มีแล้ว)
@@ -1018,6 +1030,11 @@ class Store {
     else running.delete(sessionId);
     const patch: Partial<StoreState> = { runningSessions: [...running] };
     if (sessionId === this.state.currentSessionId) patch.running = on;
+    if (!on && this.state.activeSubagents.has(sessionId)) {
+      patch.activeSubagents = new Map(this.state.activeSubagents);
+      patch.activeSubagents.delete(sessionId);
+    }
+    if (!on && this.state.stoppingSessionId === sessionId) patch.stoppingSessionId = null;
     this.apply(patch);
   }
 
@@ -1041,25 +1058,13 @@ class Store {
     this.liveBySession.delete(sessionId);
   }
 
-  /**
-   * ส่งงานในแชทปัจจุบัน
-   *
-   * แชทต่างหากไม่ขวางกัน: แชทอื่นกำลังรันอยู่ → งานนี้รันทันที (Rust แยกคิวรายแชท)
-   * ส่วนแชทเดียวกันที่กำลังรัน → งานนี้เข้าคิวของแชทนั้น (รอได้ 1 งาน)
-   */
+  /** ส่งงานใหม่เมื่อ Main Agent ว่าง */
   async send(task: string) {
     const trimmed = task.trim();
-    if (!trimmed) return;
+    if (!trimmed || isAgentBusy(this.state)) return;
 
     const sessionId = this.state.currentSessionId;
-    // คิวของแชทนี้เต็มแล้ว (มีงานรอ 1 งาน) → ไม่รับเพิ่ม
-    if (this.statusOf(sessionId) === "queued") return;
-
-    // แชทว่าง → รอบใหม่ = ล้างสถานะรอบก่อนหน้า
-    // (ถ้าแชทกำลังรันอยู่ → งานนี้เข้าคิว ห้ามล้างการ์ดของรอบที่ยังรันอยู่)
-    const busy = this.statusOf(sessionId) !== null;
-    if (!busy) this.beginTurn(sessionId);
-
+    this.beginTurn(sessionId);
     const userEntry: ChatEntry = {
       kind: "user",
       id: uid("e"),
@@ -1091,7 +1096,7 @@ class Store {
    */
   async resend(userEntryId: string) {
     const sessionId = this.state.currentSessionId;
-    if (this.statusOf(sessionId)) return;
+    if (isAgentBusy(this.state)) return;
     const idx = this.entriesOf(sessionId).findIndex((e) => e.id === userEntryId);
     if (idx < 0) return;
     const userEntry = this.entriesOf(sessionId)[idx];
@@ -1117,20 +1122,16 @@ class Store {
     task: string,
     history: { role: string; content: string }[]
   ) {
-    // แชทนี้ว่างอยู่ไหม → งานจะเริ่มทันที หรือเข้าคิวของแชทนี้
-    const busy = this.statusOf(sessionId) !== null;
-    if (busy) this.setQueued(sessionId, true);
-    else this.setRunning(sessionId, true);
+    this.setRunning(sessionId, true);
     // ผูก runId → แชท **ก่อน** ยิงงาน → event แรกก็เข้าแชทที่ถูกต้องเสมอ
     // (เดิมเดาแบบ FIFO → พังตอนรันหลายแชทพร้อมกัน)
     const runId = uid("run");
     this.runOwner.set(runId, sessionId);
     try {
-      const res = await api.ask({
+      const request = api.ask({
         task,
         model: this.state.settings.model || undefined,
         temp: this.state.settings.temp,
-        maxSteps: this.state.settings.maxSteps,
         history,
         mode: this.state.settings.mode,
         planMode: this.state.settings.planMode,
@@ -1141,6 +1142,14 @@ class Store {
         chat: sessionId,
         runId,
       });
+      this.startingRun = request;
+      let res: string;
+      try {
+        res = await request;
+      } finally {
+        if (this.startingRun === request) this.startingRun = null;
+      }
+      if (!this.runOwner.has(runId)) return;
       if (res === "queued") {
         // Rust รับเข้าคิวของแชทนี้แล้ว (รอบก่อนหน้าของแชทเดียวกันยังไม่จบ)
         this.setQueued(sessionId, true);
@@ -1187,22 +1196,27 @@ class Store {
 
   async stop() {
     const sessionId = this.state.currentSessionId;
+    if (!this.statusOf(sessionId) || this.state.stoppingSessionId) return;
+    this.apply({ stoppingSessionId: sessionId });
     try {
-      // หยุดเฉพาะแชทนี้ (แชทอื่นที่รันอยู่ไม่เกี่ยว)
+      // The request may be checking its model before it owns a backend slot.
+      if (this.startingRun) await this.startingRun;
+      if (this.state.stoppingSessionId !== sessionId || !this.statusOf(sessionId)) return;
       await api.stopRun(sessionId);
-    } catch {
-      /* ไม่มีงานรันอยู่ */
+    } catch (e) {
+      if (this.state.stoppingSessionId !== sessionId) return;
+      this.apply({ stoppingSessionId: null });
+      this.pushEntry(sessionId, { kind: "error", id: uid("e"), ts: Date.now(), text: String(e) });
     }
-    // ปุ่ม Stop → ปลดสถานะ "กำลังคิด" ของแชทนี้ทันที (เหมือนเว็บที่ running=false ใน finally)
-    this.setRunning(sessionId, false);
-    this.setQueued(sessionId, false);
   }
 
   /** อนุมัติแผน → รันตามแผน */
   async approvePlan() {
+    if (isAgentBusy(this.state)) return;
     const sessionId = this.state.currentSessionId;
     try {
       const plan = await api.approvePlan();
+      if (sessionId !== this.state.currentSessionId) return;
       this.planBySession.set(sessionId, plan);
       this.set({ plan });
       await this.send(
@@ -1233,6 +1247,17 @@ class Store {
           this.setQueued(sessionId, false);
           // รอบใหม่เริ่ม → ล้างการ์ดของรอบก่อนหน้า (เหมือนส่งงานใหม่)
           this.beginTurn(sessionId);
+        }
+        // Display only. Count distinct tasks until they leave the worker.
+        const task = /^🧩 task (.+) · (running|pending|verifying|passed|failed|escalated|reverting|reverted)$/.exec(line);
+        if (task && this.state.runningSessions.includes(sessionId)) {
+          const activeSubagents = new Map(this.state.activeSubagents);
+          const ids = new Set(activeSubagents.get(sessionId));
+          if (task[2] === "running") ids.add(task[1]);
+          else ids.delete(task[1]);
+          if (ids.size) activeSubagents.set(sessionId, ids);
+          else activeSubagents.delete(sessionId);
+          this.apply({ activeSubagents });
         }
         this.tallyLog(sessionId, line);
         break;
@@ -1361,9 +1386,19 @@ class Store {
     }
     const counts = activity.counts;
     const logs = activity.logs;
-
-    const stepMatch = line.match(/── step (\d+)/);
-    if (stepMatch) counts.steps = Number(stepMatch[1]);
+    const progress = /^◈ (goal|phase|check) (.+)$/.exec(line);
+    if (progress) {
+      const [, key, value] = progress;
+      if (key === "goal") counts.goal = value;
+      if (key === "phase") {
+        counts.phase = value;
+        if (value.startsWith("กำลังทบทวน")) counts.reviewed = true;
+      }
+      if (key === "check") {
+        counts.check = value;
+        counts.phase = "กำลังสรุปผลตรวจ";
+      }
+    }
 
     // จำนวนการเรียกต่อ tool (ตรงกับ TOOL_ICONS ในเว็บ)
     const toolMatch = line.match(/→\s+(\w+)\(/);
@@ -1385,13 +1420,7 @@ class Store {
       counts.contextUsed = Math.max(counts.contextUsed, n);
     }
 
-    // token รวม
-    if (line.includes("⛁") && !/total/i.test(line)) {
-      const tokMatch = line.match(/~?([\d,]+)\s*tok/);
-      if (tokMatch) {
-        counts.tokens += parseInt(tokMatch[1].replace(/,/g, ""), 10);
-      }
-    }
+    tallyTokens(counts, line);
 
     logs.push(line);
     if (logs.length > 400) logs.splice(0, logs.length - 400);

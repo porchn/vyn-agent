@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Thai Agentic",
+  "productName": "Vyn Agent",
   "version": "0.1.0",
   "identifier": "com.porchn.thaiagentic",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Thai Agentic",
+        "title": "Vyn Agent",
         "width": 1360,
         "height": 860,
         "minWidth": 960,

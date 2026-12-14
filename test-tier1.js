@@ -7,22 +7,8 @@
  *   5) ðŸ”’ à¸à¸±à¸™à¸šà¸§à¸¡ â€” depth>0 à¹„à¸¡à¹ˆ snapshot, cap à¸šà¸¥à¹‡à¸­à¸ same à¸¢à¸²à¸§à¸¢à¸¸à¸šà¹€à¸­à¸‡
  * offline world à¸—à¸±à¹‰à¸‡à¸«à¸¡à¸” (mock fetch + tmp project/state files) â€” à¹„à¸¡à¹ˆà¹€à¸ªà¸µà¸¢ cost, à¹„à¸¡à¹ˆà¹à¸•à¸°à¹„à¸Ÿà¸¥à¹Œà¸ˆà¸£à¸´à¸‡à¹ƒà¸™ repo
  */
-process.env.OPENROUTER_API_KEY = "sk-or-v1-mock-test-key-0000000000000000";
-const os = require("node:os"), path = require("node:path"), fs = require("node:fs");
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tier1-test-"));
-const proj = path.join(tmp, "proj");
-fs.mkdirSync(proj, { recursive: true });
-process.env.AGENT_PROJECT_DIR = proj;
-process.env.AGENT_AGENTS_FILE = path.join(tmp, "AGENTS.md");
-// รอบ #13: state ต่อ scope → ชี้ไปที่ tmp (ไม่เขียนลง repo จริง)
-process.env.AGENT_SCOPE_DIR = path.join(tmp, "projects");
-process.env.AGENT_PLAN_FILE = path.join(tmp, "plan.json");
-process.env.AGENT_CHECKPOINT_DIR = path.join(tmp, "ckpts");
-process.env.AGENT_CHECKPOINT_FILE = path.join(tmp, "checkpoints.json");
-process.env.AGENT_EVENTS_FILE = path.join(tmp, "events.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = path.join(tmp, "pb.json");
-process.env.AGENT_EVALS_FILE = path.join(tmp, "evals.json");
-process.env.AGENT_SKILLS_FILE = path.join(tmp, "skills.json");
+const { project: proj } = require("./tests/test-env.js");
+const path = require("node:path"), fs = require("node:fs");
 process.env.AGENT_NO_EVALS = "1";
 
 const ra = require("./research-agent.js");

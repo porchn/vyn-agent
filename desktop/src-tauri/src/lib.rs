@@ -34,6 +34,7 @@ pub struct QueuedRun {
     pub model: Option<String>,
     pub temp: Option<f64>,
     pub max_steps: Option<usize>,
+    pub token_budget: Option<u64>,
     pub history: Vec<agent::ChatMsg>,
     pub mode: String,
     pub plan_mode: bool,
@@ -124,7 +125,7 @@ pub fn run() {
     let state = AppState::new();
     tracing::info!(
         data_dir = ?state.config.read().data_dir,
-        "thai-agentic เริ่มทำงาน"
+        "Vyn Agent เริ่มทำงาน"
     );
 
     tauri::Builder::default()

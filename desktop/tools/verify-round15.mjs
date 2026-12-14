@@ -320,12 +320,12 @@ function metricsOf(logs, ms) {
   };
   const count = (re, text) => (text.match(new RegExp(re, "g")) || []).length;
   return {
-    calls: count(/⛁ ~\d+ tok in/g, mainText),
-    tokensIn: sum(/⛁ ~(\d+) tok in/g, mainText),
-    tokensOut: sum(/⛁ ~(\d+) tok out/g, mainText),
+    calls: count(/⛁ ~?\d+ tok in/g, mainText),
+    tokensIn: sum(/⛁ ~?(\d+) tok in/g, mainText),
+    tokensOut: sum(/⛁ ~?(\d+) tok out/g, mainText),
     ms,
-    subCalls: count(/⛁ ~\d+ tok in/g, subText),
-    subTokensIn: sum(/⛁ ~(\d+) tok in/g, subText),
+    subCalls: count(/⛁ ~?\d+ tok in/g, subText),
+    subTokensIn: sum(/⛁ ~?(\d+) tok in/g, subText),
     delegated: /🧩 delegated|spawning d1|มอบงานย่อย/.test(mainText),
     scopeViolation: /scope violation/i.test(allText),
   };

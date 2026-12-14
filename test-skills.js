@@ -9,6 +9,7 @@
 "use strict";
 
 const assert = require("node:assert");
+require("./tests/test-env.js");
 const { relevantSkillsForTask, skillCatalog, skillUsageText, SKILL_LOAD_SPEC } = require("./research-agent.js");
 
 let pass = 0;

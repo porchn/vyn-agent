@@ -1,4 +1,4 @@
-# code-th-agent — Compounding Agent 🤖
+# Vyn Agent
 
 **Agent ที่ "เก่งขึ้นทุกวันด้วยตัวเอง"** — AI agent framework น้ำหนักเบา เขียนด้วย JavaScript ล้วน **ไม่มี dependencies เลย (zero-dependency)** รันด้วย Node.js ตรง ๆ ไม่ต้อง npm install
 
@@ -64,20 +64,70 @@ node research-agent.js --playbook   # ดูกฎที่ agent เรีย�
 node research-agent.js --evals      # ดู checklist ที่ agent เก็บจากงานที่สำเร็จ
 ```
 
-## 🧪 Tests (ไม่มี LLM call; smoke test อ่าน public model list)
+## การจองไฟล์ของงานย่อย (รอบ 18.5)
+
+- Main มอบงานผ่าน `research_subagent` ได้สูงสุด 4 งานต่อรอบ แต่ละงานระบุ `id` และ `scope` ได้สูงสุด 5 ตำแหน่ง เช่น `["src/cart", "tests/cart.js"]` หากไม่มี scope งานย่อยจะอ่านได้อย่างเดียว
+- ระบบจองทุกตำแหน่งพร้อมกันก่อนเรียกโมเดล งานที่แตะคนละไฟล์เริ่มพร้อมกันได้ ส่วนโฟลเดอร์และไฟล์ข้างในต้องรอคิวเดียวกัน ข้ามแชทได้ในโปรเซสเดียวกัน รอสูงสุด 30 วินาทีหรือจนกดหยุด
+- ถ้างานในรอบเดียวกันยังรอ Main ตรวจ ระบบจะตอบ `scope busy` ทันที ให้เรียก `task_verify` งานแรกก่อนสั่งงานที่ชนกันอีกครั้ง Main ที่พยายามเขียนไฟล์ที่ถูกจองจะได้ข้อความเดียวกัน
+- ระบบคืนสิทธิ์เมื่อผ่านการตรวจ ย้อนกลับเสร็จ ส่งต่อให้ Main ตัดสิน หรือจบรอบ ใช้ id เดิมซ้ำได้หนึ่งครั้งหลังย้อนกลับสำเร็จเท่านั้น ตรวจสถานะจากบรรทัด `🧩 task` ในบันทึกกิจกรรม
+- การจองครอบคลุม `file_edit` และ `file_write` ของเอนจินเดียวกัน คำสั่ง shell โปรแกรมแก้ไขไฟล์ และเอนจินที่เปิดแยกโปรเซสยังเปลี่ยนไฟล์ได้ จึงตรวจเนื้อหาอีกครั้งก่อนย้อนกลับ
+
+## การใช้โทเคนและการทำงานอัตโนมัติ (รอบ 19)
+
+เว็บและ Desktop เลือกจำนวนขั้นสูงสุดอัตโนมัติตามโหมด (วิจัย 12 ขั้น โค้ด 24 ขั้น) และไม่กำหนดงบโทเคน ค่าจำนวนขั้นและงบที่เคยบันทึกไว้ไม่มีผลกับงานใหม่ ดูยอดใช้โทเคนของ Main และ Sub ได้จากสรุปกิจกรรม
+
+สำหรับการเรียกผ่าน API หรือ CLI เท่านั้น สามารถกำหนดงบต่อรอบเป็นจำนวนเต็มบวก หรือใช้ `0` เพื่อไม่จำกัด (ค่าเริ่มต้น) ฝั่ง HTTP ส่ง `tokenBudget` ไปที่ `/api/ask` ได้ ส่วน CLI รับ `--token-budget` หรือ `AGENT_TOKEN_BUDGET` โดยให้ค่าจากคำสั่งมาก่อน
 
 ```bash
+node research-agent.js --token-budget 20000 "หาไฟล์ที่กำหนด RETRY_LIMIT"
+```
+
+เมื่อกำหนดงบไว้ Main และ Sub-Agent ทุกตัวในรอบเดียวกันใช้งบร่วมกัน ทั้งอินพุตและเอาต์พุต ระบบกันงบก่อนเรียกโมเดลแต่ละครั้งและคืนส่วนที่ไม่ได้ใช้เมื่อจบคำขอ งานขนานจึงใช้วงเงินเดียวกัน
+
+- ที่ 60% ย่อผลเครื่องมือเก่าให้สั้นลง โดยคงผลชุดล่าสุดไว้ครบทุกตัว
+- ที่ 80% งดเริ่มงานย่อยใหม่ Main ยังตรวจงานที่รับมาแล้วได้
+- ที่ 95% หรือเมื่อเหลืองบไม่พอสำหรับอินพุตและคำตอบขั้นต่ำ 64 โทเคน ระบบหยุดและรายงานงานค้าง ไฟล์ที่เขียนไปแล้วคงอยู่ให้ตรวจต่อ งานที่ยังไม่ผ่านการตรวจจะไม่ได้สถานะผ่านโดยอัตโนมัติ
+
+ดูยอด Main, Sub และยอดรวมในบันทึกกิจกรรม บน Node.js เหตุการณ์หลักเก็บ `ownTok` + `childTok` = `tok` และแยก `inputTok`, `outputTok` พร้อม `tokenBudget` และ `estimated` หากหยุดเพราะงบจะได้ `outcome` เป็น `budget`
+
+**ขอบเขตการนับ** ใช้ยอดจากผู้ให้บริการเมื่อมีข้อมูล และประมาณเฉพาะส่วนที่ขาดด้วยจำนวนอักขระหารสี่ ปัดขึ้น งบนี้ครอบคลุมลูป Main และ Sub เท่านั้น ยอดเรียกเก็บจริงอาจต่างออกไปเพราะการประมาณ การลองใหม่ที่ไม่ได้รับยอด การอ่านอารมณ์ (AFFECT) เครื่องมือที่เรียกโมเดลแยก และการเรียนรู้หลังจบงาน
+
+### ผลทดสอบออฟไลน์
+
+จำลองคำตอบเดิมสำหรับงานค้นไฟล์ แก้โค้ด เปรียบเทียบรายงาน และมอบงานย่อย รวม 17 คำขอต่อชุด ตรวจการเรียกเครื่องมือ เนื้อหาที่ได้รับ และผลแก้ไฟล์ ประมาณเฉพาะอินพุตจาก JSON ของ `messages` และ `tools` ที่ Node.js ส่งออก
+
+| การเปิดให้มอบงานย่อย | ก่อนรอบ 19 | หลังรอบ 19 | ลดลง |
+| --- | ---: | ---: | ---: |
+| เฉพาะโจทย์มอบงาน | 45,581 | 28,493 | 37.5% |
+| ทุกโจทย์ | 49,651 | 33,175 | 33.2% |
+
+ตัวเลขนี้ใช้เปรียบเทียบขนาดคำขอภายใต้โจทย์เดิม การทดสอบยังไม่ได้วัดคุณภาพคำตอบหรือค่าใช้จ่ายจากโมเดลจริง
+
+## 🧪 Tests
+
+เทสต์ที่ใช้เอนจินจะสร้างข้อมูลชั่วคราวแยกจากผู้ใช้ รวมถึงเซสชัน, Git repo และ worktree สำหรับทดสอบ ระบบเลือกพอร์ตว่างอัตโนมัติ หากเตรียมพื้นที่ไม่ได้ เทสต์จะหยุดก่อนเปิดเซิร์ฟเวอร์
+
+รอบ 18 เก็บ checkpoint ของงานย่อยตามลำดับการเขียนจริง และเก็บรายการที่ยังรอตรวจไว้เพิ่มจากประวัติ 30 รายการ เมื่อย้อนกลับไม่ได้หรือพบว่าไฟล์ถูกแก้หลังงานย่อยเขียน ระบบจะส่งงานให้ main ตรวจและหยุด retry ID นั้น ใน Node.js แต่ละ event ของ main มี `ownTok` และ `children` ส่วน `tok` รวมค่าใช้โทเคนโดยประมาณของทั้ง main และ sub ใน agent loop
+
+ใช้ `node test-smoke.js --offline` เพื่อตรวจเส้นทาง HTTP โดยจำลองเฉพาะรายชื่อโมเดล หรือใช้ `node test-smoke.js` เพื่อตรวจการเชื่อมต่อ OpenRouter ด้วย ทั้งสองคำสั่งไม่เรียก LLM
+
+```bash
+node test-token-budget.js # งบร่วม การหยุด การนับยอด และ HTTP/SSE
+node tests/benchmark-tokens.js # วัดอินพุตจำลอง 4 งาน
+node tests/benchmark-tokens.js --delegate-all # เปิดให้มอบงานได้ทุกโจทย์
+node test-task-manager.js  # scope, FIFO, ข้ามแชท, ยกเลิกและหมดเวลา
+node test-run-reliability.js # rollback, history cap, conflict, run isolation และ token รวม
 node test-mock.js          # multi-agent + error self-recovery + sandbox escape + XSS (13)
 node test-codemode.js      # verification gate + file_edit + destructive cmd block (12)
-node test-tools.js         # tool_create: register/test-run/persist/reject (13)
+node test-project-editor.js # อ่านและเขียนไฟล์ใน workspace
 node test-playbook.js      # event log + reflector + dedupe + prompt injection (15)
-node test-server-mock.js   # SSE streaming + queue (200/200/429) + Stop + tool order (8)  ※ปิด dev server ก่อน
+node test-server-mock.js   # SSE streaming + queue (200/200/429) + Stop + tool order (8)
 node test-smoke.js         # จริง: boot + route + validation (5)
 node test-evals.js         # วงจร 3: eval สร้างจากงานสำเร็จ + dedupe bump + inject hints + off-switch (8)
 node test-tier1.js         # Tier 1: AGENTS.md inject + plan mode + checkpoint/diff/restore (15)
-node test-auth.js          # v16: setup/login/rate-limit/session + worktree create/remove + tree escape guard (25)  ※ปิด dev server ก่อน
+node test-auth.js          # v16: setup/login/rate-limit/session + worktree create/remove + tree escape guard (26)
 node test-workspace.js     # v16: per-run root — file_edit/checkpoint/run cwd ลง workspace ที่เลือก (7)
-node test-member.js        # ระบบสมาชิก + workspace ownership + key ส่วนตัว (ต้องว่างพอร์ต 8787; test ไม่ปิด server ให้อัตโนมัติ)
+node test-member.js        # ระบบสมาชิก + workspace ownership + key ส่วนตัว
 node test-security-guards.js # SSRF, redirect, IP ranges และ path traversal/symlink guards
 node test-affect-llm.js     # AFFECT ชั้น LLM: prompt · parse JSON แบบเพี้ยน · loose parse · cache · merge · goal/pending/done · ctx window head3+tail12 (38)
 node test-affect.js         # อารมณ์ + บริบทจริงของแชท: ตัดคำหยาบ (เก็บ code span) · actionable · GOAL&PENDING block · fallback goal · reframe (35)

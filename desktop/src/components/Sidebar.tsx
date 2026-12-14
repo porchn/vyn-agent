@@ -1,10 +1,28 @@
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { formatContextCount, store, type StoreState } from "../store";
 import { DEFAULT_WS_ID } from "../types";
 import Icon from "./icons";
 
+const COLLAPSED_PROJECTS_KEY = "ra_collapsed_projects";
+
+function readCollapsedProjects(): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_PROJECTS_KEY) ?? "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
 export default function Sidebar({ state }: { state: StoreState }) {
   const [filter, setFilter] = useState("");
+  const groupIdPrefix = useId();
+  const [collapsed, setCollapsed] = useState(readCollapsedProjects);
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify([...collapsed]));
+    } catch { /* ยังพับแชตในหน้าต่างนี้ได้ */ }
+  }, [collapsed]);
   const [renaming, setRenaming] = useState<string | null>(null);
   // โปรเจกต์ที่กำลัง "ซ่อนไว้" ขยายดูรายการแชทที่ถูกซ่อน
   const [showHidden, setShowHidden] = useState<Record<string, boolean>>({});
@@ -28,20 +46,18 @@ export default function Sidebar({ state }: { state: StoreState }) {
    */
   const groups = useMemo(() => {
     const byWs = new Map<string, typeof sessions>();
+    if (!q) for (const ws of state.workspaces) byWs.set(ws.id, []);
     for (const s of sessions) {
       const raw = s.workspaceId ?? DEFAULT_WS_ID;
       const key = state.workspaces.some((w) => w.id === raw) ? raw : DEFAULT_WS_ID;
       if (!byWs.has(key)) byWs.set(key, []);
       byWs.get(key)!.push(s);
     }
-    // เรียงตามลำดับโปรเจกต์ที่แสดง (โฟลเดอร์เริ่มต้นมาก่อนเสมอ)
-    const order = state.workspaces.map((w) => w.id);
-    const keys = [...byWs.keys()].sort(
-      (a, b) =>
-        order.indexOf(a) - order.indexOf(b) ||
-        (byWs.get(a)![0]?.ts ?? 0) - (byWs.get(b)![0]?.ts ?? 0)
-    );
-    return keys.map((k) => {
+    return [...byWs.keys()].sort((a,b) => {
+      if (a === DEFAULT_WS_ID) return -1;
+      if (b === DEFAULT_WS_ID) return 1;
+      return state.workspaces.findIndex(w => w.id === a) - state.workspaces.findIndex(w => w.id === b);
+    }).map((k) => {
       const all = byWs.get(k)!;
       return {
         id: k,
@@ -49,113 +65,125 @@ export default function Sidebar({ state }: { state: StoreState }) {
         hidden: all.filter((s) => s.hidden),
       };
     });
-  }, [sessions, state.workspaces]);
+  }, [q, sessions, state.workspaces]);
 
-  const hiddenTotal = state.sessions.filter((s) => s.hidden).length;
+  const allCollapsed = groups.length > 0 && groups.every((group) => collapsed.has(group.id));
+  const setProjectExpanded = (id: string, expanded: boolean) => {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (expanded) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   return (
     <aside className="sidebar">
       <div className="sidebar-head">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden>
-            <Icon name="sparkle" size={16} />
-          </span>
-          <span className="brand-text">
-            <b>Thai Agentic</b>
-            <span>agent workspace</span>
-          </span>
+        <div className="brand"><img src="/agent.svg" alt="" width="32" height="32" />
+          <b>Vyn Agent</b>
         </div>
-        <button
-          className="icon-btn on"
-          onClick={() => store.openDialog("picker")}
-          title="แชทใหม่ในโปรเจกต์"
-          aria-label="แชทใหม่ในโปรเจกต์"
-        >
-          <Icon name="plus" size={15} />
-        </button>
       </div>
-
+      <button className="new-chat" onClick={() => store.openDialog("picker")}>
+        <Icon name="plus" size={18} strokeWidth={2}/> แชทใหม่
+      </button>
       <div className="sidebar-search">
-        <input
-          type="search"
-          placeholder="ค้นหาแชท…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
+        <Icon name="search" size={16}/>
+        <input type="search" aria-label="ค้นหาแชท" placeholder="ค้นหาแชท"
+          value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
-
+      <div className="sessions-heading">
+        <span>{q ? "ผลการค้นหา" : "โปรเจกต์"}</span>
+        {!q && groups.length > 0 && (
+          <button type="button" className="group-all" onClick={() =>
+            setCollapsed(allCollapsed ? new Set() : new Set(groups.map((group) => group.id)))
+          }>{allCollapsed ? "ขยายทั้งหมด" : "พับทั้งหมด"}</button>
+        )}
+      </div>
       <div className="session-list">
-        {sessions.length === 0 && (
+        {groups.length === 0 && (
           <div className="empty">{q ? "ไม่พบแชทที่ค้นหา" : "ยังไม่มีแชท"}</div>
         )}
-        {groups.map((g) => {
+        {groups.map((g, index) => {
           const gws = state.workspaces.find((w) => w.id === g.id);
           const gDefault = g.id === DEFAULT_WS_ID;
-          const openHidden = !!showHidden[g.id];
+          const openHidden = !!q || !!showHidden[g.id];
+          const expanded = !!q || !collapsed.has(g.id);
+          const chatsId = groupIdPrefix + "-project-" + index;
+          const name = gws?.name ?? "ทั่วไป";
+          const hasCurrent = [...g.visible, ...g.hidden].some((s) => s.id === state.currentSessionId);
           return (
             <div className="session-group" key={g.id}>
-              <div className="group-label ws-group" title={gws?.dir ?? ""}>
-                <Icon name={gDefault ? "chat" : "folder"} size={12} />
-                <span className="gname">{gws?.name ?? "ทั่วไป"}</span>
-                <span className="gcount">{g.visible.length}</span>
-                {/* เพิ่มแชทใหม่ในโปรเจกต์นี้ */}
-                <button
-                  className="icon-btn mini group-act"
-                  title={`แชทใหม่ใน ${gws?.name ?? "ทั่วไป"}`}
-                  aria-label={`แชทใหม่ใน ${gws?.name ?? "ทั่วไป"}`}
-                  onClick={() => store.startChatInWorkspace(g.id)}
-                >
-                  <Icon name="plus" size={12} strokeWidth={2.2} />
+              <div className={"group-label ws-group" + (!expanded && hasCurrent ? " current-project" : "")} title={gws?.dir ?? ""}>
+                <button type="button" className="project-fold" disabled={!!q}
+                  aria-expanded={expanded} aria-controls={chatsId}
+                  onClick={() => setProjectExpanded(g.id, !expanded)}>
+                  <Icon name={expanded ? "chevronDown" : "chevron"} size={12} />
+                  <Icon name={gDefault ? "chat" : expanded ? "folderOpen" : "folder"} size={16} />
+                  <span className="gname">{name}</span>
+                  <span className="gcount" aria-label={g.visible.length + " แชต"}>{g.visible.length}</span>
+                </button>
+                <button type="button" className="icon-btn mini group-act"
+                  title={"แชตใหม่ใน " + name} aria-label={"แชตใหม่ใน " + name}
+                  onClick={() => {
+                    store.startChatInWorkspace(g.id);
+                    setProjectExpanded(g.id, true);
+                  }}>
+                  <Icon name="plus" size={14} strokeWidth={2} />
                 </button>
               </div>
-              {g.visible.map((s) => (
-                <SessionRow
-                  key={s.id}
-                  s={s}
-                  state={state}
-                  renaming={renaming === s.id}
-                  onRenameStart={() => setRenaming(s.id)}
-                  onRenameEnd={() => setRenaming(null)}
-                />
-              ))}
+              <div id={chatsId} className="project-chats" hidden={!expanded}>
+                {g.visible.length === 0 && g.hidden.length === 0 && <div className="project-empty">ยังไม่มีแชต</div>}
+                {g.visible.map((s) => (
+                  <SessionRow
+                    key={s.id}
+                    s={s}
+                    state={state}
+                    renaming={renaming === s.id}
+                    onRenameStart={() => setRenaming(s.id)}
+                    onRenameEnd={() => setRenaming(null)}
+                  />
+                ))}
 
-              {/* แชทที่ถูกซ่อนไว้ในโปรเจกต์นี้ */}
-              {g.hidden.length > 0 && (
-                <>
-                  <button
-                    className={`hidden-toggle ${openHidden ? "open" : ""}`}
-                    onClick={() =>
-                      setShowHidden((prev) => ({ ...prev, [g.id]: !openHidden }))
-                    }
-                    title={openHidden ? "ซ่อนรายการที่ซ่อนไว้" : "ดูแชทที่ซ่อนไว้"}
-                  >
-                    <Icon name={openHidden ? "chevronDown" : "chevron"} size={10} strokeWidth={2} />
-                    <span>ซ่อนไว้</span>
-                    <span className="gcount">{g.hidden.length}</span>
-                  </button>
-                  {openHidden &&
-                    g.hidden.map((s) => (
-                      <SessionRow
-                        key={s.id}
-                        s={s}
-                        state={state}
-                        renaming={renaming === s.id}
-                        onRenameStart={() => setRenaming(s.id)}
-                        onRenameEnd={() => setRenaming(null)}
-                      />
-                    ))}
-                </>
-              )}
+                {/* แชทที่ถูกซ่อนไว้ในโปรเจกต์นี้ */}
+                {g.hidden.length > 0 && (
+                  <>
+                    <button
+                      className={`hidden-toggle ${openHidden ? "open" : ""}`}
+                      aria-expanded={openHidden} disabled={!!q}
+                      onClick={() =>
+                        setShowHidden((prev) => ({ ...prev, [g.id]: !openHidden }))
+                      }
+                      title={openHidden ? "ซ่อนรายการที่ซ่อนไว้" : "ดูแชทที่ซ่อนไว้"}
+                    >
+                      <Icon name={openHidden ? "chevronDown" : "chevron"} size={10} strokeWidth={2} />
+                      <span>ซ่อนไว้</span>
+                      <span className="gcount">{g.hidden.length}</span>
+                    </button>
+                    {openHidden &&
+                      g.hidden.map((s) => (
+                        <SessionRow
+                          key={s.id}
+                          s={s}
+                          state={state}
+                          renaming={renaming === s.id}
+                          onRenameStart={() => setRenaming(s.id)}
+                          onRenameEnd={() => setRenaming(null)}
+                        />
+                      ))}
+                  </>
+                )}
+              </div>
             </div>
           );
         })}
-        {hiddenTotal > 0 && groups.every((g) => g.hidden.length === 0) && (
-          <div className="empty-note">{hiddenTotal} แชทที่ซ่อนไว้</div>
-        )}
       </div>
 
-      {/* ไม่มีปุ่มเลือก dir ที่ด้านล่างอีกแล้ว — แชทผูกโปรเจกต์ถาวร เปลี่ยนไม่ได้
-          ย้ายการเพิ่มโปรเจกต์ไปไว้ที่ปุ่ม + ด้านบน (เลือกโปรเจกต์ → เพิ่มโฟลเดอร์โปรเจกต์) */}
+      <button className="account-link" onClick={() => store.openDialog("account")} title="บัญชีและ API key">
+        <span className="profile-mark">{state.profile?.name?.trim().slice(0, 1).toUpperCase() || <Icon name="user" size={18}/>}</span>
+        <span>{state.profile?.name || "บัญชีของฉัน"}<small>จัดการบัญชีและ API key</small></span>
+        <Icon name="chevron" size={14} />
+      </button>
     </aside>
   );
 }
@@ -202,7 +230,9 @@ function SessionRow({
       data-sid={s.id}
       onClick={() => store.selectSession(s.id)}
       onDoubleClick={() => onRenameStart()}
-      title={s.title}
+      title={s.title + " · " + new Date(s.ts).toLocaleString() + " · " + ctxLabel + "\n" + ctxTitle}
+      tabIndex={renaming ? -1 : 0}
+      onKeyDown={e => { if (e.target === e.currentTarget && e.key === "Enter") store.selectSession(s.id); }}
     >
       <div className="sess-row">
         {renaming ? (
@@ -221,19 +251,20 @@ function SessionRow({
           />
         ) : (
           <>
+            <Icon name="chat" size={15} />
             <span className="title">{s.title}</span>
-            <span
+            <button type="button"
               className="icon"
-              title="export .md"
+              title="ส่งออกเป็น Markdown" aria-label="ส่งออกแชท"
               onClick={(e) => {
                 e.stopPropagation();
                 store.exportSession(s.id);
               }}
             >
               <Icon name="download" size={13} />
-            </span>
+            </button>
             {/* ซ่อน / โชว์ */}
-            <span
+            <button type="button"
               className="icon"
               title={s.hidden ? "แสดงแชทนี้" : "ซ่อนแชทนี้"}
               onClick={(e) => {
@@ -242,22 +273,22 @@ function SessionRow({
               }}
             >
               <Icon name={s.hidden ? "eyeOpen" : "eyeOff"} size={13} />
-            </span>
-            <span
+            </button>
+            <button type="button"
               className="icon"
-              title="ลบ"
+              title="ลบแชท" aria-label="ลบแชท" disabled={isRunning || isQueued}
               onClick={(e) => {
                 e.stopPropagation();
                 if (!confirm(`ลบแชท "${s.title}" ?`)) return;
                 store.deleteSession(s.id);
               }}
             >
-              <Icon name="close" size={13} />
-            </span>
+              <Icon name="trash2" size={13} />
+            </button>
           </>
         )}
       </div>
-      <div className="sess-meta">
+      {(isRunning || isQueued) && <div className="sess-meta">
         {isRunning && (
           <span className="sess-status running">
             <span className="pulse" /> กำลังทำงาน
@@ -268,17 +299,9 @@ function SessionRow({
             <Icon name="queue" size={10} /> รอคิว
           </span>
         )}
-        {new Date(s.ts).toLocaleString()}
-      </div>
-      <div className="ctx-row" title={ctxTitle}>
-        <span
-          className={"ctx-donut" + donutClass}
-          style={{ ["--ctx-used" as string]: ratio.toFixed(1) + "%" }}
-        />
-        <span>
-          <Icon name="chip" size={10} /> {ctxLabel}
-        </span>
-      </div>
+      </div>}
+      {ctx.limit > 0 && ratio >= 80 && <span title={ctxLabel} className={"ctx-donut" + donutClass}
+        style={{ ["--ctx-used" as string]: ratio.toFixed(1) + "%" }} />}
     </div>
   );
 }

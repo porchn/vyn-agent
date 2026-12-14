@@ -10,6 +10,7 @@ $include = @(
   "desktop\tsconfig.node.json",
   "desktop\vite.config.ts",
   "desktop\index.html",
+  "desktop\public",
   "desktop\src",
   "desktop\src-tauri\Cargo.toml",
   "desktop\src-tauri\build.rs",
@@ -27,6 +28,15 @@ $include = @(
   "AGENT-ROADMAP.md",
   # engine ฝั่ง JS ที่แก้ในรอบ 9 (เพิ่ม compressTask ให้ parity กับ Rust) + เทสต์ใหม่
   "research-agent.js",
+  "task-manager.js",
+  "token-budget.js",
+  "test-token-budget.js",
+  "security-guards.js",
+  "workspace-files.js",
+  "js-eval-runner.js",
+  "tests",
+  "test-run-reliability.js",
+  "test-task-manager.js",
   "server.js",
   "test-compress.js",
   # รอบ 10 — โมดูล AFFECT (อารมณ์ + บริบทจริง) + progressive disclosure + spec mode + streaming tool-output

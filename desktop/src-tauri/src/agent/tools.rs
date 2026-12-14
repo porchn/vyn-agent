@@ -29,40 +29,40 @@ pub fn base_specs() -> Vec<Value> {
     vec![
         spec(
             "web_search",
-            "Search the web. Use first, then web_fetch the best results.",
+            "Web search. Follow links with web_fetch.",
             json!({ "query": { "type": "string" } }),
             &["query"],
         ),
         spec(
             "web_fetch",
-            "Fetch a URL and return its text (truncated). http/https only.",
+            "Read HTTP(S) page text.",
             json!({ "url": { "type": "string" } }),
             &["url"],
         ),
         spec(
             "calculator",
-            "Evaluate ONE arithmetic expression exactly. Always use this for math.",
+            "Evaluate one math expression.",
             json!({ "expression": { "type": "string" } }),
             &["expression"],
         ),
         spec(
             "js_eval",
-            "Run short JS offline (5s limit, no fs/network). End with console.log().",
+            "Offline JS, 5s, no files/network.",
             json!({ "code": { "type": "string", "description": "end with console.log()" } }),
             &["code"],
         ),
         spec(
             "file_write",
-            "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope.",
+            "Write text. Main: reports/ only. Worker: scope only.",
             json!({
-                "path": { "type": "string", "description": "path inside reports/ (main agent) or inside the delegated scope (sub-agent)" },
+                "path": { "type": "string", "description": "relative path" },
                 "content": { "type": "string" }
             }),
             &["path", "content"],
         ),
         spec(
             "file_read",
-            "Read a project file. Large files come back paged: pass offset to continue.",
+            "Read file. Page via offset.",
             json!({
                 "path": { "type": "string" },
                 "offset": { "type": "integer" },
@@ -72,7 +72,7 @@ pub fn base_specs() -> Vec<Value> {
         ),
         spec(
             "memory_save",
-            "Save one important fact to long-term memory (survives sessions).",
+            "Remember a reusable fact.",
             json!({
                 "key": { "type": "string" },
                 "note": { "type": "string" }
@@ -81,24 +81,25 @@ pub fn base_specs() -> Vec<Value> {
         ),
         spec(
             "memory_recall",
-            "Search long-term memory by keywords.",
+            "Recall by keyword.",
             json!({ "query": { "type": "string" } }),
             &["query"],
         ),
         spec(
             "research_subagent",
-            "Delegate ONE small, self-contained task to a clean sub-agent. Use rarely.",
+            "Delegate one independent task.",
             json!({
-                "brief": { "type": "string", "description": "self-contained brief: goal, files, expected output, what NOT to do" },
-                "goal": { "type": "string", "description": "the chat goal this task belongs to" },
-                "scope": { "type": "array", "items": { "type": "string" }, "description": "files the sub-agent may edit" },
-                "accept": { "type": "array", "items": { "type": "string" }, "description": "pass criteria: file:<path> exists | file:<path> contains:<text> | file:<path> not-contains:<text>" }
+                "id": { "type": "string", "description": "unique, reuse after rollback only" },
+                "brief": { "type": "string", "description": "self-contained task, files, output, limits" },
+                "goal": { "type": "string", "description": "overall chat goal" },
+                "scope": { "type": "array", "items": { "type": "string" }, "description": "≤5 relative write paths, empty = read-only" },
+                "accept": { "type": "array", "items": { "type": "string" }, "description": "file:<path> exists | contains:<text> | not-contains:<text>" }
             }),
             &["brief"],
         ),
         spec(
             "task_verify",
-            "Close ONE delegated task: pass | fail | escalate. Evidence must be file:line.",
+            "Review a task with file:line evidence.",
             json!({
                 "id": { "type": "string", "description": "task id from research_subagent" },
                 "result": { "type": "string", "description": "pass | fail | escalate" },
@@ -115,7 +116,7 @@ pub fn project_read_specs() -> Vec<Value> {
     vec![
         spec(
             "file_list",
-            "List files/folders in the project. Start here to learn the structure.",
+            "List project tree.",
             json!({
                 "path": { "type": "string" },
                 "maxDepth": { "type": "integer", "description": "1-4, default 2" }
@@ -124,7 +125,7 @@ pub fn project_read_specs() -> Vec<Value> {
         ),
         spec(
             "file_grep",
-            "Regex search in project text files. Returns path:line matches.",
+            "Regex search → path:line.",
             json!({
                 "pattern": { "type": "string" },
                 "include": { "type": "string", "description": "filename glob, e.g. *.js" }
@@ -139,7 +140,7 @@ pub fn code_specs() -> Vec<Value> {
     vec![
         spec(
             "run_command",
-            "Run a compile/test command in a disposable Docker sandbox (admin only).",
+            "Build/test in temporary Docker (admin).",
             json!({
                 "command": { "type": "string" },
                 "timeoutMs": { "type": "number", "description": "default 120000, max 600000" }
@@ -148,7 +149,7 @@ pub fn code_specs() -> Vec<Value> {
         ),
         spec(
             "file_edit",
-            "Replace an exact string in a project file (oldString -> newString).",
+            "Replace exact project text.",
             json!({
                 "path": { "type": "string" },
                 "oldString": { "type": "string", "description": "exact text, must be unique" },
@@ -164,7 +165,7 @@ pub fn code_specs() -> Vec<Value> {
 pub fn tool_create_spec() -> Value {
     spec(
         "tool_create",
-        "Create a persistent custom tool from JS: args from process.argv[2], print one JSON object. Test-run before registering.",
+        "Test and register a reusable JS tool.",
         json!({
             "name": { "type": "string" },
             "description": { "type": "string" },

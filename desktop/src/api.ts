@@ -29,7 +29,6 @@ export interface AskInput {
   task: string;
   model?: string;
   temp?: number | null;
-  maxSteps?: number;
   history?: { role: string; content: string }[];
   mode?: "research" | "code";
   planMode?: boolean;
@@ -50,9 +49,9 @@ export interface AskInput {
 export function ask(input: AskInput): Promise<string> {
   return invoke<string>("ask", {
     task: input.task,
+    queue: false,
     model: input.model ?? null,
     temp: input.temp ?? null,
-    maxSteps: input.maxSteps ?? null,
     history: input.history ?? null,
     mode: input.mode ?? null,
     planMode: input.planMode ?? false,

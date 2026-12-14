@@ -42,12 +42,12 @@ pub struct ToolCallFn {
     pub arguments: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Usage {
     #[serde(default)]
-    pub prompt_tokens: u64,
+    pub prompt_tokens: Option<u64>,
     #[serde(default)]
-    pub completion_tokens: u64,
+    pub completion_tokens: Option<u64>,
 }
 
 // ---------------------------------------------------------------------
@@ -101,7 +101,7 @@ impl Default for LlmClient {
 impl LlmClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
-            .user_agent("thai-agentic/0.1 (Rust)")
+            .user_agent("vyn-agent/0.1 (Rust)")
             .build()
             .unwrap_or_default();
         LlmClient { http }
@@ -191,18 +191,7 @@ impl LlmClient {
                         .pointer("/choices/0/message")
                         .cloned()
                         .unwrap_or(Value::Object(Default::default()));
-                    let usage = data.get("usage").and_then(|u| {
-                        Some(Usage {
-                            prompt_tokens: u
-                                .get("prompt_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0),
-                            completion_tokens: u
-                                .get("completion_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0),
-                        })
-                    });
+                    let usage = data.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok());
                     let mut out = parse_message(&msg);
                     out.usage = usage;
                     return Ok(out);
@@ -446,13 +435,13 @@ impl SseAccumulator {
 
         if let Some(u) = ev.get("usage") {
             if !u.is_null() {
-                self.usage = Some(Usage {
-                    prompt_tokens: u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-                    completion_tokens: u
-                        .get("completion_tokens")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0),
-                });
+                let usage = self.usage.get_or_insert(Usage::default());
+                if let Some(input) = u.get("prompt_tokens").and_then(Value::as_u64) {
+                    usage.prompt_tokens = Some(input);
+                }
+                if let Some(output) = u.get("completion_tokens").and_then(Value::as_u64) {
+                    usage.completion_tokens = Some(output);
+                }
             }
         }
         false
@@ -528,6 +517,21 @@ mod tests {
         );
         assert_eq!(acc.content, "Hello");
         assert_eq!(seen, vec!["Hel", "lo"]);
+    }
+
+    #[test]
+    fn sse_usage_preserves_partial_values_across_chunks() {
+        let mut acc = SseAccumulator::default();
+        let mut emitted = false;
+        for line in [
+            r#"data: {"usage":{"prompt_tokens":17}}"#,
+            r#"data: {"choices":[],"usage":{"completion_tokens":0}}"#,
+        ] {
+            acc.feed(line, &mut |_| {}, &mut emitted);
+        }
+        let usage = acc.usage.unwrap();
+        assert_eq!(usage.prompt_tokens, Some(17));
+        assert_eq!(usage.completion_tokens, Some(0));
     }
 
     #[test]

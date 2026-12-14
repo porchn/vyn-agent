@@ -11,18 +11,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-// isolation ทุกไฟล์สถานะ
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-tools-test-"));
-process.env.OPENROUTER_API_KEY = "sk-or-v1-mock-test-key-0000000000000000";
-process.env.AGENT_PROJECT_DIR = tmp;
-process.env.AGENT_EVENTS_FILE = path.join(tmp, "events.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = path.join(tmp, "playbook.json");
+const { project: tmp } = require("./tests/test-env.js");
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
-process.env.AGENT_SKILLS_FILE = path.join(tmp, "skills", "index.json");
-// รอบ #13 — state ต่อ scope (AGENTS.md/memory/playbook) แยกตามโปรเจค → เก็บไว้ใน tmp
-// ไม่งั้น test จะเขียน projects/<scope>/ ลง repo ตัวจริง
-process.env.AGENT_SCOPE_DIR = path.join(tmp, "projects");
 
 const ra = require("./research-agent.js");
 
@@ -205,7 +196,5 @@ const assert = (c, msg) => { results.push(c); console.log((c ? "✅" : "❌") + 
   } catch (e) {
     console.error("FATAL:", e.message);
     process.exit(1);
-  } finally {
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ยอม */ }
   }
 })();

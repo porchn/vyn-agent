@@ -1,28 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { store, TOOL_ICONS, TOOL_LABELS, type StoreState } from "../store";
+import { isAgentBusy, store, TOOL_ICONS, TOOL_LABELS, type StoreState } from "../store";
 import Markdown from "./Markdown";
 import DetailPanel from "./ChatDetails";
 import Icon from "./icons";
 import type { ChatEntry } from "../types";
-
-const QUICK_QUERIES = [
-  {
-    label: "ค้นคว้าพร้อมแหล่งอ้างอิง",
-    desc: "สรุปจากเว็บจริง พร้อมลิงก์ต้นทาง",
-    prompt:
-      "ค้นคว้าข้อมูลเกี่ยวกับ … จากแหล่งที่เชื่อถือได้ สรุปประเด็ดสำคัญพร้อมแหล่งอ้างอิง",
-  },
-  {
-    label: "สรุปประเด็ดสำคัญ",
-    desc: "แตกเป็นหัวข้อย่อย อ่านง่าย",
-    prompt: "ช่วยสรุปข้อมูลต่อไปนี้ให้เข้าใจง่าย แยกเป็นประเด็ดสำคัญ: …",
-  },
-  {
-    label: "เปรียบเทียบตัวเลือก",
-    desc: "เหมือน · ต่าง · ข้อดี · ข้อจำกัด",
-    prompt: "เปรียบเทียบ … กับ … โดยสรุปจุดเหมือน จุดต่าง จุดดี และข้อจำกัด",
-  },
-];
+import { formatUsage, TOKEN_USAGE_HINT } from "../lib/tokenBudget";
 
 type ActivityEntry = Extract<ChatEntry, { kind: "activity" }>;
 type UserEntry = Extract<ChatEntry, { kind: "user" }>;
@@ -33,13 +15,6 @@ function summaryParts(entry: ActivityEntry | null): React.ReactNode[] {
   if (!entry) return [];
   const c = entry.counts;
   const parts: React.ReactNode[] = [];
-  if (c.steps) {
-    parts.push(
-      <span className="status-part" key="steps">
-        <Icon name="bolt" size={11} /> {c.steps} steps
-      </span>
-    );
-  }
   for (const key of Object.keys(TOOL_ICONS)) {
     const n = c.perTool?.[key];
     if (n) {
@@ -64,10 +39,10 @@ function summaryParts(entry: ActivityEntry | null): React.ReactNode[] {
       </span>
     );
   }
-  if (c.tokens) {
+  if (c.usage || c.tokens) {
     parts.push(
-      <span className="status-part" key="tok">
-        <Icon name="chip" size={11} /> {c.tokens.toLocaleString()} tok
+      <span className="status-part" key="tok" title={TOKEN_USAGE_HINT}>
+        <Icon name="chip" size={11} /> {formatUsage(c)}
       </span>
     );
   }
@@ -109,14 +84,31 @@ function StatusLine({
   status: RunStatus;
   since: number;
 }) {
-  return (
-    <div className="status-line">
+  const c = activity?.counts;
+  const budgetStopped = c?.budgetStopped;
+  const running = status === "running";
+  const label = budgetStopped ? "หยุดก่อนจบงาน" : running ? c?.phase || STATUS_TEXT.running
+    : c?.check?.startsWith("ยัง") ? "ตรวจได้บางส่วน" : STATUS_TEXT[status];
+  return (<>
+    {activity && c && (c.goal || c.check || activity.runs.length > 0) &&
+      <div className="work-note">
+        {c.goal && <div><b>เป้าหมาย</b> {c.goal}</div>}
+        {c.reviewed && <div>ขอให้ตรวจซ้ำหลังแก้ไฟล์</div>}
+        {c.check && <div className={c.check.startsWith("ยัง") ? "gap" : ""}>{c.check}</div>}
+        {activity.runs.length > 0 && <details>
+          <summary>หลักฐานการรัน · {activity.runs.length} คำสั่ง</summary>
+          {activity.runs.map((r, i) => <pre key={i} className={r.code ? "gap" : ""}>
+            {r.cmd + "\nexit " + r.code + " · " + r.ms + " ms\n" + r.text}
+          </pre>)}
+        </details>}
+      </div>}
+    <div className={"status-line" + (budgetStopped ? " budget-stopped" : "")}>
       <span className={"status-dot" + (status === "running" ? " busy" : "")} />
-      <span className="status-text">{STATUS_TEXT[status]}</span>
+      <span className="status-text">{label}</span>
       {summaryParts(activity)}
       {status === "running" && <RunningTimer since={since} />}
     </div>
-  );
+  </>);
 }
 
 function PlanCard({
@@ -144,7 +136,7 @@ function PlanCard({
           {done}/{entry.plan.steps.length} เสร็จแล้ว
         </span>
         {state.plan && (
-          <button className="primary" onClick={() => void store.approvePlan()}>
+          <button className="primary" disabled={isAgentBusy(state)} onClick={() => void store.approvePlan()}>
             <Icon name="check" size={13} /> อนุมัติแผนแล้วเริ่มทำ
           </button>
         )}
@@ -160,6 +152,7 @@ function AnswerBubble({
   activity,
   userEntry,
   busy,
+  running,
   detailOpen,
 }: {
   entryId: string;
@@ -167,6 +160,7 @@ function AnswerBubble({
   activity: ActivityEntry | null;
   userEntry: UserEntry | null;
   busy: boolean;
+  running: boolean;
   detailOpen: boolean;
 }) {
   const [copied, setCopied] = useState(false);
@@ -181,16 +175,14 @@ function AnswerBubble({
   return (
     <div className="msg-answer">
       <div className="agent-head">
-        <span className="agent-avatar" aria-hidden>
-          AI
-        </span>
-        <span className="answer-name">Agent</span>
+        <img src="/agent.svg" alt="" width={25} height={25} />
+        <span className="answer-name">Vyn Agent</span>
       </div>
 
       <Markdown text={text} />
 
       {/* ---- สถานะการทำงาน: ข้อความ + ไอคอน ไม่แยกกล่อง ---- */}
-      {activity && <StatusLine activity={activity} status="done" since={0} />}
+      {activity && <StatusLine activity={activity} status={running ? "running" : "done"} since={activity.ts} />}
 
       {/* ---- ปุ่มจัดการคำตอบ ---- */}
       <div className="answer-actions">
@@ -228,13 +220,7 @@ function AnswerBubble({
   );
 }
 
-export default function ChatPane({
-  state,
-  onPrompt,
-}: {
-  state: StoreState;
-  onPrompt: (p: string) => void;
-}) {
+export default function ChatPane({ state }: { state: StoreState }) {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -242,48 +228,15 @@ export default function ChatPane({
   }, [state.entries.length, state.entries]);
 
   const queued = state.queuedSessions.includes(state.currentSessionId);
-  const busy = state.running || queued;
+  const busy = isAgentBusy(state);
 
   // เวลาเริ่มของรอบที่กำลังรัน
   const lastActivity = [...state.entries]
     .reverse()
-    .find((e) => e.kind === "activity");
-  const runSince =
-    lastActivity?.kind === "activity"
-      ? lastActivity.logs.length
-        ? Date.now() - 60_000
-        : Date.now() - 1000
-      : Date.now();
+    .find((e) => e.kind === "activity" || e.kind === "user");
+  const runSince = lastActivity?.ts ?? Date.now();
 
-  if (!state.entries.length) {
-    return (
-      <div className="chat">
-        <div className="welcome-screen">
-          <div className="welcome-kicker">พื้นที่ค้นคว้า</div>
-          <h1>ค้นคว้าเรื่องอะไรอยู่?</h1>
-          <p className="intro">
-            ถามคำถาม เลือกโหมดทำงาน แล้วดูคำตอบพร้อมที่มาของข้อมูล
-          </p>
-          <div className="starter-label">ลองเริ่มจาก</div>
-          <div className="quick-queries">
-            {QUICK_QUERIES.map((q) => (
-              <button
-                key={q.label}
-                className="quick-query"
-                onClick={() => onPrompt(q.prompt)}
-              >
-                <b>{q.label}</b>
-                <span>{q.desc}</span>
-              </button>
-            ))}
-          </div>
-          <div className="starter-foot">
-            คำตอบจากการค้นคว้าจะแสดงแหล่งข้อมูลไว้ในบทสนทนา
-          </div>
-        </div>
-      </div>
-    );
-  }
+  if (!state.entries.length) return null;
 
   // เดินผ่าน entries: activity จะถูกผูกกับคำตอบถัดไป (ย้ายไปใต้ข้อความ AI)
   const blocks: React.ReactNode[] = [];
@@ -325,6 +278,7 @@ export default function ChatPane({
           activity={pendingActivity}
           userEntry={pendingUser}
           busy={busy}
+          running={state.running && pendingActivity?.id === lastActivity?.id && !!pendingActivity}
           detailOpen={state.detailId === e.id}
         />
       );

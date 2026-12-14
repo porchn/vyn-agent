@@ -7,20 +7,13 @@
  * offline ทั้งหมด (mock fetch + tmp dirs) — ไม่เสีย cost ไม่แก้ repo จริง
  * ข้อ 3/4 ต้องมี Docker daemon (ถ้าไม่มีจะข้ามไม่ fail)
  */
-const os = require("node:os"), path = require("node:path"), fs = require("node:fs");
+const { tmp: TMP } = require("./tests/test-env.js");
+const path = require("node:path"), fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "ws-test-"));
 const PROJ = path.join(TMP, "proj");
 fs.mkdirSync(PROJ);
 fs.writeFileSync(path.join(PROJ, "note.txt"), "line1\nline2\nline3\n", "utf8");
 
-process.env.OPENROUTER_API_KEY = "sk-or-v1-mock-test-key-0000000000000000";
-process.env.AGENT_EVENTS_FILE = path.join(TMP, "events.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = path.join(TMP, "playbook.json");
-process.env.AGENT_EVALS_FILE = path.join(TMP, "evals.json");
-process.env.AGENT_SKILLS_FILE = path.join(TMP, "skills.json");
-process.env.AGENT_CHECKPOINT_DIR = path.join(TMP, "ckpts");
-process.env.AGENT_CHECKPOINT_FILE = path.join(TMP, "ckpts.json");
 process.env.AGENT_NO_AUTH = "1";
 // run_command รันใน Docker sandbox — ต้องระบุ image เพราะโปรเจกต์ตัวอย่างไม่มีไฟล์ marker
 process.env.AGENT_SANDBOX_IMAGE = process.env.AGENT_SANDBOX_IMAGE || "alpine:3";
@@ -108,6 +101,5 @@ global.fetch = async (url, opts = {}) => {
   console.log(`\nผ่าน ${results.length - failed.length}/${results.length}`);
   if (failed.length) { failed.forEach((f) => console.log("  FAIL: " + f.name)); process.exit(1); }
   console.log("ทุกข้อผ่าน ✓");
-  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
   process.exit(0);
 })().catch((e) => { console.error("FATAL:", e); process.exit(1); });

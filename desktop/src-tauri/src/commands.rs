@@ -143,6 +143,7 @@ pub async fn ask(
     model: Option<String>,
     temp: Option<f64>,
     max_steps: Option<usize>,
+    token_budget: Option<u64>,
     history: Option<Vec<ChatMsgIn>>,
     mode: Option<String>,
     plan_mode: Option<bool>,
@@ -153,6 +154,7 @@ pub async fn ask(
     sid: Option<String>,
     chat: Option<String>,
     run_id: Option<String>,
+    queue: Option<bool>,
     // รอบ #15: เปิดโหมดมอบงานย่อย (ไม่ระบุ = เปิด · env AGENT_NO_DELEGATION=1 ปิดบังคับ)
     delegate: Option<bool>,
 ) -> Result<String, String> {
@@ -298,6 +300,7 @@ pub async fn ask(
         model: Some(use_model.clone()),
         temp: use_temp.map(|t| t as f64),
         max_steps: Some(use_steps),
+        token_budget,
         history: clean_history,
         mode: mode_n,
         plan_mode: plan_tl,
@@ -311,7 +314,7 @@ pub async fn ask(
     };
 
     // ---- คิว + จองสิทธิ์รัน (แยกตามแชท) ----
-    let decision = reserve_chat_slot(&state.runs, &chat_id, &run)?;
+    let decision = reserve_chat_slot(&state.runs, &chat_id, &run, queue == Some(false))?;
 
     // บอกผู้ใช้ว่างานถูกบีบอัดไปเท่าไร (log ไปที่แชทเจ้าของ run)
     if !compress_note.is_empty() {
@@ -362,8 +365,12 @@ fn reserve_chat_slot(
     runs: &parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>>,
     chat: &str,
     run: &QueuedRun,
+    require_idle: bool,
 ) -> Result<SlotDecision, String> {
     let mut map = runs.lock();
+    if require_idle && map.values().any(|slot| slot.signal.is_some()) {
+        return Err("Main Agent กำลังทำงาน กรุณารอให้เสร็จก่อน".into());
+    }
     let slot = map.entry(chat.to_string()).or_default();
     if slot.signal.is_some() {
         if !slot.queue.is_empty() {
@@ -476,6 +483,7 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         // ว่า skill ไหนตรงกับงาน (ตรง = โหลดเต็ม · ไม่ตรง = อยู่ในแคตตาล็อก)
         tools: None,
         max_steps: run.max_steps.unwrap_or(12),
+        budget: Arc::new(agent::budget::TokenBudget::new(run.token_budget.unwrap_or_default())),
         temp: run.temp.map(|t| t as f32),
         history: run.history,
         mode: run.mode,
@@ -513,17 +521,18 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
     };
     // ไม่ต้องคืนค่า config กลางอีก — model/key เป็นราย-run (แก้ปัญหาแชทแย่ง model กัน)
 
+    // ปล่อยสล็อตก่อนส่งผลสุดท้าย เพื่อให้ UI รับงานใหม่ได้หลัง run จบจริง
+    let (next, next_signal) = release_chat_slot(&runs, &run.chat);
     match result {
         Ok(answer) => emit_event(&app, AgentEvent::Answer(answer), &run_id),
-        Err(e) => {
-            if !signal.load(Ordering::Relaxed) {
-                emit_event(&app, AgentEvent::Error(err_msg(e)), &run_id);
-            }
-        }
+        Err(_) if signal.load(Ordering::Relaxed) => emit_event(
+            &app,
+            AgentEvent::Answer("หยุดงานตามคำสั่งผู้ใช้".into()),
+            &run_id,
+        ),
+        Err(e) => emit_event(&app, AgentEvent::Error(err_msg(e)), &run_id),
     }
 
-    // ---- ปลดแชทนี้ + ดึงงานถัดไปของแชทนี้ (คิวของแชทอื่นไม่เกี่ยวกัน) ----
-    let (next, next_signal) = release_chat_slot(&runs, &run.chat);
     if let (Some(next), Some(sig)) = (next, next_signal) {
         Box::pin(run_task(
             RunCtx {
@@ -1427,7 +1436,7 @@ mod tests {
         let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
-        let sig = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+        let sig = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
             .expect("ควรเริ่มรันทันที");
 
         // จองแล้วต้อง "กำลังรัน" จริงทันที (ไม่ต้องรอ task ที่ spawn เริ่มทำงาน)
@@ -1445,9 +1454,9 @@ mod tests {
         let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
-        let first = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+        let first = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
             .expect("เริ่มรัน");
-        let second = reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap();
+        let second = reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap();
         assert!(
             matches!(second, SlotDecision::Queued),
             "งานที่ 2 ของแชทเดียวกันต้องเข้าคิว"
@@ -1461,7 +1470,7 @@ mod tests {
         drop(guard);
 
         // คิวที่ 3 ของแชทเดียวกัน → คิวเต็ม (ลึก 1)
-        assert!(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).is_err());
+        assert!(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).is_err());
     }
 
     #[test]
@@ -1470,16 +1479,16 @@ mod tests {
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
         // แชท A กำลังรัน
-        let a = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+        let a = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
             .expect("แชท A เริ่มรัน");
         // แชท B ต้องเริ่มรันพร้อมกันได้ (ไม่ต้องรอแชท A)
-        let b = signal_of(reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap())
+        let b = signal_of(reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b"), false).unwrap())
             .expect("แชท B เริ่มรันพร้อมกัน");
         assert!(!Arc::ptr_eq(&a, &b));
 
         // งานที่ 2 ของแชท B → เข้าคิวของแชท B (ไม่กระทบแชท A)
         assert!(matches!(
-            reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap(),
+            reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b"), false).unwrap(),
             SlotDecision::Queued
         ));
         let map = runs.lock();
@@ -1492,9 +1501,9 @@ mod tests {
         let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
-        reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap();
-        reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap();
-        reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap();
+        reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap();
+        reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap();
+        reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b"), false).unwrap();
 
         // แชท A จบ → ดึงงานถัดไปของแชท A (มี 1 งานรอ)
         let (next, sig) = release_chat_slot(&runs, "chat-a");
@@ -1512,9 +1521,9 @@ mod tests {
         let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
-        let a = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a")).unwrap())
+        let a = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
             .expect("แชท A เริ่มรัน");
-        let b = signal_of(reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b")).unwrap())
+        let b = signal_of(reserve_chat_slot(&runs, "chat-b", &dummy_run("chat-b"), false).unwrap())
             .expect("แชท B เริ่มรัน");
 
         // หยุดเฉพาะแชท A
@@ -1529,7 +1538,36 @@ mod tests {
         assert!(!b.load(Ordering::Relaxed), "แชท B ต้องยังรันอยู่");
     }
 
+    #[test]
+    fn queued_chat_preserves_its_own_token_budget() {
+        let runs = parking_lot::Mutex::new(std::collections::HashMap::new());
+        let mut run = dummy_run("budget");
+        reserve_chat_slot(&runs, "budget", &run, false).unwrap();
+        run.token_budget = Some(12345);
+        reserve_chat_slot(&runs, "budget", &run, false).unwrap();
+        let (next, _) = release_chat_slot(&runs, "budget");
+        assert_eq!(next.unwrap().token_budget, Some(12345));
+    }
+
     /// ดึง signal จากผลการจอง (None = เข้าคิว)
+    #[test]
+    fn no_queue_request_waits_for_main_agent_across_chats() {
+        let runs = parking_lot::Mutex::new(std::collections::HashMap::new());
+        let first = dummy_run("chat-a");
+        let second = dummy_run("chat-b");
+        assert!(matches!(
+            reserve_chat_slot(&runs, "chat-a", &first, true),
+            Ok(SlotDecision::Start(_))
+        ));
+        assert!(reserve_chat_slot(&runs, "chat-a", &first, true).is_err());
+        assert!(reserve_chat_slot(&runs, "chat-b", &second, true).is_err());
+        assert!(release_chat_slot(&runs, "chat-a").0.is_none());
+        assert!(matches!(
+            reserve_chat_slot(&runs, "chat-b", &second, true),
+            Ok(SlotDecision::Start(_))
+        ));
+    }
+
     fn signal_of(d: SlotDecision) -> Option<Arc<AtomicBool>> {
         match d {
             SlotDecision::Start(s) => Some(s),
@@ -1546,6 +1584,7 @@ mod tests {
             model: None,
             temp: None,
             max_steps: None,
+            token_budget: None,
             history: Vec::new(),
             mode: "research".into(),
             plan_mode: false,

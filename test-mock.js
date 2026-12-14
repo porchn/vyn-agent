@@ -17,9 +17,7 @@
  * exit code: 0 = à¸œà¹ˆà¸²à¸™à¸—à¸¸à¸à¸‚à¹‰à¸­ / 1 = à¸¡à¸µà¸‚à¹‰à¸­à¸—à¸µà¹ˆ fail
  */
 
-process.env.OPENROUTER_API_KEY = "sk-mock-test";
-process.env.AGENT_EVENTS_FILE = require("node:path").join(require("node:os").tmpdir(), "agent-ev-test.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = require("node:path").join(require("node:os").tmpdir(), "agent-pb-test.jsonl");
+require("./tests/test-env.js");
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
 // web_fetch ตรวจ DNS/SSRF ก่อนเรียก fetch; ให้ mock domain ชี้ไปยัง public IP จำลอง
@@ -149,6 +147,7 @@ global.fetch = async (url, opts = {}) => {
       return llmResponse(JSON.stringify({ tone: "neutral", hasRequest: true, task: msg }));
     }
     let script = null;
+    if (lastUser.startsWith("[verify-edits]")) return llmResponse("Cannot verify this fixture");
     if (/sandbox probe/i.test(lastUser)) script = SANDBOX_SCRIPT;
     else if (/cache probe/i.test(lastUser)) script = CACHE_SCRIPT; // round 17: cache must not be stale
     else if (/\[re-plan\]/.test(lastUser)) script = REPLAN_SCRIPT; // round 17: re-plan gate

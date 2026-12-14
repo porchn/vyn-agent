@@ -6,26 +6,14 @@
  * รันผ่าน mock OpenRouter world ทั้งหมด — ไม่ต้องมี key/เน็ต
  */
 const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-
-// ---- isolation: playbook/events เสงในไฟล์ temp ของ test เอง ----
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agent-pb-test-"));
-const EVENTS = path.join(tmp, "agent-events.jsonl");
-const PLAYB = path.join(tmp, "agent_playbook.json");
-process.env.AGENT_EVENTS_FILE = EVENTS;
-process.env.AGENT_PLAYBOOK_FILE = PLAYB;
-// รอบ #13: state ต่อโปรเจค (playbook/memory/evals) แยกต่อ scope → ชี้ไปที่ tmp
-process.env.AGENT_SCOPE_DIR = path.join(tmp, "projects");
+const { project: ROOT } = require("./tests/test-env.js");
+const EVENTS = process.env.AGENT_EVENTS_FILE;
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
 process.env.OPENROUTER_API_KEY = "sk-or-v1-mock-test-key"; // ไม่ใช้จริงใน world mock
 process.env.OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
 
 const { agentLoop, whenLearned, loadPlaybookFor, playbookSummary } = require("./research-agent.js");
-
-// root ของ "โปรเจค" ใน test นี้ = tmp (state ทั้งหมดอยู่ใน scope ของ root นี้)
-const ROOT = tmp;
 
 const RULE_TEXT = "web: If web_search returns HTTP 402, do not retry web_search. Fallback: use web_fetch directly on stable sources.";
 
@@ -71,8 +59,6 @@ global.fetch = async (url, init = {}) => {
   const errors = [];
   const ok = (cond, name) => { console.log((cond ? "PASS " : "FAIL ") + name); if (!cond) errors.push(name); };
 
-  fs.rmSync(PLAYB, { force: true }); fs.rmSync(EVENTS, { force: true });
-
   // ---- run #1: 402 สองครั้ง + reflector ถอด rule ----
   reqs = []; assistantCount = 0;
   const ans = await agentLoop("find test thing about web_search", { depth: 0, root: ROOT });
@@ -117,8 +103,6 @@ global.fetch = async (url, init = {}) => {
   const s = playbookSummary(ROOT);
   ok(s.rules.length >= 4 && s.events === 3, `R15 playbookSummary: ${s.rules.length} rules / ${s.events} events`);
 
-  // cleanup
-  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   console.log(errors.length ? `\n${errors.length} FAILED` : "\nALL PASS ✅");
   process.exit(errors.length ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

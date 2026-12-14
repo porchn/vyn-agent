@@ -16,6 +16,7 @@ const SPLIT_MAX = 76;
 
 export default function App() {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   // สัดส่วนความกว้างของแชท (เปอร์เซ็นต์) เมื่อเปิดแผงโปรเจกต์
@@ -77,19 +78,20 @@ export default function App() {
   };
 
   const projectOpen = state.view === "project";
+  const chatSize = "clamp(min(320px, 50%), " + split + "%, 100% - min(338px, 50%))";
 
   return (
-    <div className="app">
-      <Sidebar state={state} />
+    <div className={collapsed ? "app collapsed" : "app"}>
+      {!collapsed && <Sidebar state={state} />}
       <main className="main">
-        <TopBar state={state} onOpenPanel={setDrawer} />
+        <TopBar state={state} onOpenPanel={setDrawer} collapsed={collapsed} onToggle={() => setCollapsed(v => !v)} />
         <div className="bench" ref={benchRef}>
           {/* ---- แชท: อยู่ตลอดเวลา ---- */}
           <section
-            className="pane pane-chat"
-            style={{ flexBasis: projectOpen ? `${split}%` : "100%" }}
+            className={"pane pane-chat" + (!state.entries.length ? " landing" : "")}
+            style={{ flexBasis: projectOpen ? chatSize : "100%" }}
           >
-            <ChatPane state={state} onPrompt={setDraft} />
+            <ChatPane state={state} />
             <InputBar state={state} draft={draft} setDraft={setDraft} />
           </section>
 
@@ -108,7 +110,7 @@ export default function App() {
                 onPointerCancel={onSplitUp}
                 onDoubleClick={() => setSplit(50)}
               />
-              <section className="pane pane-project" style={{ flexBasis: `${100 - split}%` }}>
+              <section className="pane pane-project" style={{ flex: "1 1 0" }}>
                 <ProjectView state={state} />
               </section>
             </>

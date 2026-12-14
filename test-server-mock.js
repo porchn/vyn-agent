@@ -14,9 +14,7 @@
  * exit code: 0 = à¸œà¹ˆà¸²à¸™à¸—à¸¸à¸à¸‚à¹‰à¸­ / 1 = à¸¡à¸µà¸‚à¹‰à¸­à¸—à¸µà¹ˆ fail
  */
 
-process.env.OPENROUTER_API_KEY = "sk-mock-test";
-process.env.AGENT_EVENTS_FILE = require("node:path").join(require("node:os").tmpdir(), "agent-ev-test.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = require("node:path").join(require("node:os").tmpdir(), "agent-pb-test.jsonl");
+require("./tests/test-env.js");
 process.env.AGENT_NO_EVALS = "1"; // Circuit 3 ปิดใน test เดิม — กัน eval-reflector ยิง LLM นอกสคริปต์
 process.env.AGENT_NO_AUTH = "1"; // v16 ปิดใน test เดิม — ไม่ทำ login flow ใน suite เดิม (test-auth จัดการเอง)
 process.env.AGENT_NO_CHECKPOINTS = "1"; // Tier 1 ปิดใน test เดิม — ไม่เขียนลง repo จริง
@@ -108,7 +106,7 @@ const toolOrderSeen = [];
 const realFetch = global.fetch; // request à¹„à¸›à¸¢à¸±à¸‡ server à¸‚à¸­à¸‡à¹€à¸£à¸²à¹€à¸­à¸‡ (localhost) à¸•à¹‰à¸­à¸‡à¹ƒà¸Šà¹‰à¸ˆà¸£à¸´à¸‡
 global.fetch = async (url, opts = {}) => {
   const urlStr = String(url);
-  if (urlStr.startsWith("http://localhost")) return realFetch(url, opts);
+  if (BASE && urlStr.startsWith(BASE + "/")) return realFetch(url, opts);
   if (urlStr.startsWith("https://openrouter.ai")) {
     const body = JSON.parse(opts.body);
     if (body.model.endsWith(":online")) return llmResponse("1. WebGPU overview â€” https://example.com/x â€” Chromium & Firefox ship it.");
@@ -142,7 +140,7 @@ global.fetch = async (url, opts = {}) => {
 };
 
 // ------- à¸£à¸±à¸™ server à¸•à¸±à¸§à¸ˆà¸£à¸´à¸‡à¹à¸¥à¹‰à¸§à¸¢à¸´à¸‡ request à¸ˆà¸£à¸´à¸‡à¹€à¸‚à¹‰à¸²à¸¡à¸±à¸™ -------
-require("./server.js");
+let BASE;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -156,7 +154,7 @@ function check(name, ok, detail) {
 async function ask(task, { abortAfter } = {}) {
   const ctl = new AbortController();
   let httpStatus = null;
-  const p = fetch(`http://localhost:8787/api/ask`, {
+  const p = fetch(`${BASE}/api/ask`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ task }),
@@ -186,16 +184,16 @@ async function waitForIdle(stableMs = 900, maxMs = 25000) {
 }
 
 (async () => {
-  await sleep(500); // à¸£à¸­à¹ƒà¸«à¹‰ listen + à¹‚à¸«à¸¥à¸” key (mock)
+  BASE = await require("./tests/test-env.js").startTestServer();
 
   // 1) GET / à¸„à¸§à¸£à¸„à¸·à¸™ ui.html
-  const page = await fetch(`http://localhost:8787/`);
+  const page = await fetch(`${BASE}/`);
   const html = await page.text();
-  console.log("GET / â†’", page.status, "| ui.html served:", html.includes("Research Agent"));
-  check("1 GET / à¸„à¸·à¸™à¸«à¸™à¹‰à¸² UI", page.status === 200 && html.includes("Research Agent"));
+  console.log("GET / â†’", page.status, "| ui.html served:", html.includes("Vyn Agent"));
+  check("1 GET / à¸„à¸·à¸™à¸«à¸™à¹‰à¸² UI", page.status === 200 && html.includes("Vyn Agent"));
 
   // 2) POST /api/ask â€” à¸­à¹ˆà¸²à¸™ SSE stream à¸ˆà¸™à¸ˆà¸š
-  const res = await fetch(`http://localhost:8787/api/ask`, {
+  const res = await fetch(`${BASE}/api/ask`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ task: "Summarize WebGPU support on Chrome and Firefox" }),
@@ -220,7 +218,7 @@ async function waitForIdle(stableMs = 900, maxMs = 25000) {
   // 3) concurrent guard â€” à¹ƒà¸Šà¹‰ raw http client (à¸«à¸¥à¸š queue à¸‚à¸­à¸‡ undici fetch pool)
   const http = require("node:http");
   const rawPost = () => new Promise((resolve) => {
-    const r = http.request({ host: "localhost", port: 8787, method: "POST", path: "/api/ask", headers: { "Content-Type": "application/json" } }, (res) => {
+    const r = http.request({ host: "127.0.0.1", port: Number(new URL(BASE).port), method: "POST", path: "/api/ask", headers: { "Content-Type": "application/json" } }, (res) => {
       resolve({ status: res.statusCode });
       res.resume();
     });
@@ -247,6 +245,25 @@ async function waitForIdle(stableMs = 900, maxMs = 25000) {
     `LLM calls = ${stopCalls.length} (à¸•à¹‰à¸­à¸‡à¹€à¸›à¹‡à¸™ 1 = call à¸—à¸µà¹ˆà¸„à¹‰à¸²à¸‡à¸­à¸¢à¸¹à¹ˆà¸•à¸­à¸™ abort à¹€à¸—à¹ˆà¸²à¸™à¸±à¹‰à¸™)`);
 
   // 6) parallel tool_calls à¸à¸¥à¸±à¸šà¸¡à¸²à¸•à¸²à¸¡à¸¥à¸³à¸”à¸±à¸š index
+  const post = (route, body) => fetch(BASE + route, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const active = await post("/api/ask", { task: "SLOW STOP TEST toolbar", queue: false });
+  const runId = active.headers.get("X-Agent-Run");
+  check("toolbar receives the active run id", active.ok && !!runId);
+  const busy = await post("/api/ask", { task: "must not start", queue: false });
+  check("toolbar rejects a second task while Main Agent is running", busy.status === 409);
+  await busy.text();
+  const wrongRun = await post("/api/stop", { runId: runId + "-old" });
+  check("stop ignores requests for another run", wrongRun.status === 404);
+  await wrongRun.text();
+  const stopped = await post("/api/stop", { runId });
+  check("stop accepts the active run id", stopped.ok);
+  await stopped.text();
+  await active.text();
+
   await ask("ORDER TEST");
   const order = toolOrderSeen.find((o) => /ORDER TEST/i.test(o.task));
   check("6 à¸¥à¸³à¸”à¸±à¸š parallel tool à¸•à¸£à¸‡à¸à¸±à¸šà¸—à¸µà¹ˆà¹‚à¸¡à¹€à¸”à¸¥à¸ªà¸±à¹ˆà¸‡",

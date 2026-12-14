@@ -119,8 +119,13 @@ export interface AgentEvent<T = unknown> {
 export type ToolCounts = Record<string, number>;
 
 export interface ActivityCounts {
-  steps: number;
+  goal?: string;
+  phase?: string;
+  check?: string;
+  reviewed?: boolean;
   tokens: number;
+  usage?: { main: number; sub: number; total: number };
+  budgetStopped?: boolean;
   errors: number;
   queued: number;
   /** จำนวนต่อ tool (web_search, calculator, …) + custom สำหรับ tool ที่ agent สร้างเอง */
@@ -173,7 +178,6 @@ export type DialogKind = "workspace" | "picker" | "account" | null;
 
 export interface Settings {
   temp: number | null;
-  maxSteps: number;
   mode: "research" | "code";
   model: string;
   workspaceId: string | null;
@@ -187,7 +191,6 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   temp: null,
-  maxSteps: 12,
   mode: "research",
   model: "",
   workspaceId: null,

@@ -1,5 +1,6 @@
 // เทสต์การบีบอัดงาน (task) — ต้องตรงกับ compress.rs ฝั่ง Rust
 // เป้าหมาย: รับงานยาวได้โดยไม่ตัดทิ้งเนื้อหาสำคัญ และประหยัด token ที่ไม่จำเป็น
+require("./tests/test-env.js");
 const { compressTask } = require("./research-agent.js");
 
 let pass = 0;

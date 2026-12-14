@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Research Agent</title>
+<title>Vyn Agent</title>
+<link rel="icon" href="/agent.svg">
 <style>
-  :root { color-scheme: light; --ink:#202722; --muted:#7a847d; --line:#e4e8e4; --surface:#fff; --canvas:#f5f7f4; --accent:#176b52; --accent-soft:#e9f3ee; }
+  :root { color-scheme:light; --ink:#17223a; --muted:#67758b; --line:#dee5ef; --surface:#fff; --canvas:#f5f7fc; --accent:#305fe3; --accent-soft:#ebf1ff; }
   * { box-sizing:border-box; }
   html,body { height:100%; }
   body { margin:0; background:var(--canvas); color:var(--ink); font-family:'Segoe UI',system-ui,sans-serif; display:flex; }
@@ -13,7 +14,6 @@
   button { color:inherit; }
   #side { width:258px; min-width:258px; background:var(--surface); border-right:1px solid var(--line); display:flex; flex-direction:column; height:100vh; }
   #side h1 { display:flex; align-items:center; gap:10px; font-size:15px; margin:0; padding:21px 20px 18px; letter-spacing:-.2px; }
-  .brand-mark { display:grid; place-items:center; width:30px; height:30px; background:var(--accent); color:white; border-radius:9px; font-size:16px; }
   #newChat { margin:0 14px 16px; padding:11px 13px; border-radius:10px; border:1px solid #c9ddd2; background:#edf5ef; color:#205e47; cursor:pointer; font-size:13px; text-align:center; font-weight:650; }
   #newChat:hover { background:#e0eee5; }
   .side-label { margin:0 18px 8px; font-size:11px; color:#969daa; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
@@ -51,7 +51,7 @@
   .view-tab { padding:7px 11px; border:0; border-radius:7px; background:transparent; color:#737d75; cursor:pointer; font-size:11.5px; white-space:nowrap; }
   .view-tab.active { background:#fff; color:#205e47; box-shadow:0 1px 3px #1d30220e; font-weight:650; }
   .ctl { max-width:340px; padding:8px 11px; border-radius:9px; border:1px solid var(--line); background:white; color:var(--ink); font-size:12px; }
-  #temp,#steps { width:70px; }
+  #temp { width:70px; }
   #sidebarToggle { display:none; width:36px; height:36px; border:1px solid var(--line); background:white; border-radius:9px; cursor:pointer; }
   #settings { position:relative; }
   #settings summary { list-style:none; cursor:pointer; padding:8px 11px; border:1px solid var(--line); border-radius:9px; background:#fff; color:#525968; font-size:12px; white-space:nowrap; }
@@ -59,6 +59,7 @@
   #settings[open] .settings-pop { position:absolute; z-index:80; top:44px; right:0; width:min(350px,90vw); display:grid; gap:8px; padding:14px; background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 12px 35px #20242c1a; }
   .settings-pop .group-title { color:var(--muted); font-size:11px; font-weight:700; margin:2px 0; }
   .settings-pop .ctl { width:100%; max-width:none; }
+  #settings .settings-pop { max-height:calc(100vh - 80px); overflow-y:auto; }
   .settings-tools { display:flex; flex-wrap:wrap; gap:7px; }
   .settings-tools .ctl { width:auto; max-width:100%; cursor:pointer; }
   /* Circuit 1: playbook badge + popover โชว์กฎที่ agent เรียนรู้ */
@@ -79,31 +80,35 @@
 
   #chat { grid-column:1; grid-row:2; flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; overflow-y:auto; padding:28px 30px 22px; max-width:1000px; width:100%; margin:0 auto; }
   #chat[hidden],#bar[hidden] { display:none!important; }
-  .welcome-screen { width:min(790px,100%); margin:auto; padding:24px 0; }
-  .welcome-kicker { display:flex; align-items:center; gap:8px; color:var(--accent); font-size:11px; font-weight:750; letter-spacing:.1em; text-transform:uppercase; }
-  .welcome-kicker::before { content:""; width:22px; height:2px; background:var(--accent); border-radius:2px; }
-  .welcome-screen h1 { margin:14px 0 9px; max-width:650px; font-size:clamp(30px,4vw,43px); font-weight:650; letter-spacing:-1.5px; line-height:1.15; }
-  .welcome-screen .intro { color:#747e77; font-size:14px; line-height:1.7; margin:0; }
-  .starter-label { margin:19px 0 9px; font-size:11px; color:#7a847d; font-weight:700; letter-spacing:.06em; }
-  .quick-queries { display:flex; flex-wrap:wrap; gap:8px; }
-  .quick-query { padding:8px 11px; border:1px solid #e1e7e1; border-radius:999px; background:#fff; color:#59645d; font-size:11.5px; cursor:pointer; }
-  .quick-query:hover { border-color:#a9c9b7; color:var(--accent); background:#f8fbf8; }
-  .starter-foot { margin-top:15px; color:#929a94; font-size:11px; }
-  .welcome-screen #bar { border:0; background:transparent; padding:22px 0 0; }
-  .welcome-screen .compose-box { max-width:none; }
-  #bar::before { display:none; }
   .compose-box { max-width:940px; margin:0 auto; padding:10px 12px 8px; border:1px solid #dce4dc; border-radius:15px; background:#fff; box-shadow:0 8px 26px #183a270d; }
   #bar .in { max-width:none; gap:8px; margin:0; }
   #bar #task { border:0; box-shadow:none; padding:12px 11px; background:transparent; }
   #bar #task:focus { box-shadow:none; }
   #go { min-height:42px; min-width:72px; }
-  #stop { min-height:42px; }
   .composer-actions { display:flex; align-items:center; gap:8px; min-height:34px; padding:8px 3px 0; margin-top:5px; border-top:1px solid #f0f2ef; }
   .composer-mode { display:inline-flex; align-items:center; gap:6px; padding:6px 9px; border:1px solid transparent; border-radius:8px; color:#68736b; font-size:11px; cursor:pointer; white-space:nowrap; }
   .composer-mode:hover { background:#f4f7f4; }
   .composer-mode input { accent-color:var(--accent); margin:0; }
   #planSlot { display:inline-flex; }
   #planSlot .ctl { padding:6px 9px; border-color:transparent; font-size:11px; }
+.subagent-live {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  font-size: 12px; font-weight: 500; color: var(--accent);
+}
+.subagent-live::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .subagent-live::before { animation: subagent-pulse 1.6s ease-in-out infinite; }
+}
+@keyframes subagent-pulse { 50% { opacity: .35; } }
+  .subagent-live:empty { display:none; }
+
+.work-note { font-size:13px; line-height:1.65; margin:10px 0; padding:3px 12px; border-inline-start:2px solid var(--accent); overflow-wrap:anywhere; }
+.work-note b, .work-note summary { color:var(--accent); font-weight:550; }
+.work-note summary { cursor:pointer; }
+.work-note .gap { color:var(--warn, #ad5806); }
+.work-note pre { white-space:pre-wrap; font-size:12px; max-height:12em; overflow:auto; padding:8px; background:#8298be16; border-radius:8px; }
   .composer-spacer { flex:1; }
   .model-wrap { display:flex; align-items:center; gap:5px; color:#8b948d; font-size:10px; }
   #model { max-width:240px; padding:6px 8px; border:0; background:#f7f8f6; font-size:11px; }
@@ -140,14 +145,11 @@
 
   /* ---------- Prompt bar ---------- */
   #bar { grid-column:1; grid-row:3; border-top:1px solid var(--line); padding:14px 28px 18px; background:var(--surface); }
-  #bar::before { content:'ถามหรือบอกเป้าหมายที่อยากทำ'; display:block; max-width:940px; margin:0 auto 8px; color:#778078; font-size:11px; font-weight:600; }
   #bar .in { display:flex; gap:9px; max-width:940px; margin:0 auto; }
   #task { flex:1; padding:14px 16px; border-radius:12px; border:1px solid #dfe5df; background:#fff; color:var(--ink); font-size:14px; box-shadow:0 3px 12px #17291d0a; }
   #go { padding:0 23px; border-radius:10px; border:none; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; font-size:13px; }
   #go:hover:not(:disabled) { background:#105940; }
   #go:disabled { opacity:.45; cursor:wait; }
-  #stop { padding:0 16px; border-radius:10px; border:1px solid #f0c9c9; background:#fff5f5; color:#b52d35; font-weight:600; cursor:pointer; font-size:13px; }
-  #stop:disabled { opacity:.45; }
   /* v16: tree drawer + run panel */
   #treeDrawer { position:fixed; right:14px; top:78px; bottom:88px; width:min(340px,92vw);
                 background:#fff; border:1px solid var(--line); border-radius:12px; z-index:120;
@@ -185,7 +187,7 @@
   #editorFileName { overflow:hidden; color:#647068; font:11px Consolas,monospace; text-overflow:ellipsis; white-space:nowrap; }
   .editor-actions { display:flex; align-items:center; gap:7px; flex:0 0 auto; }
   #editorStatus { color:#8b948d; font-size:10px; }
-  #editorSave { background:#176b52!important; border-color:#176b52!important; color:white!important; }
+  #editorSave { background:var(--accent)!important; border-color:var(--accent)!important; color:white!important; }
   #editorSave:disabled { opacity:.45; cursor:default; }
   #editorEmpty { flex:1; display:grid; place-content:center; gap:7px; color:#929b94; text-align:center; font-size:12px; }
   #codeEditor[hidden],#editorEmpty[hidden],#editorPane[hidden],#runDock[hidden] { display:none!important; }
@@ -208,7 +210,7 @@
   .workspace-tab .tab-close { display:grid; place-items:center; width:22px; height:22px; flex:0 0 auto; border:0; border-radius:6px; background:transparent; color:#869087; cursor:pointer; font-size:16px; opacity:.72; }
   .workspace-tab .tab-close:hover { background:#e5ece7; color:#26332b; opacity:1; }
   .workspace-tab-add { flex:0 0 auto; align-self:center; margin-left:3px; padding:6px 10px; border:1px solid #e5e9e5; border-radius:7px; background:#fff; color:#59665d; cursor:pointer; font-size:11px; }
-  .workspace-tab-add:hover { border-color:#b8d1c1; background:#f4f8f5; color:#176b52; }
+  .workspace-tab-add:hover { border-color:#b8d1c1; background:#f4f8f5; color:var(--accent); }
   .project-picker-list { display:grid; gap:6px; max-height:min(390px,55vh); overflow:auto; margin:14px 0 4px; }
   .project-picker-item { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; padding:11px 12px; border:1px solid #e8ece8; border-radius:9px; background:#fff; color:#26332b; text-align:left; cursor:pointer; }
   .project-picker-item:hover { border-color:#b8d1c1; background:#f3f8f4; }
@@ -235,13 +237,13 @@
   .workspace-dialog-card input { width:100%; }
   .workspace-path-row { display:flex; gap:7px; }
   .workspace-path-row input { min-width:0; flex:1; }
-  .workspace-path-row button { display:flex; align-items:center; gap:7px; border:1px solid #176b52; border-radius:8px; padding:9px 12px; background:#176b52; color:#fff; cursor:pointer; font-size:11px; white-space:nowrap; }
+  .workspace-path-row button { display:flex; align-items:center; gap:7px; border:1px solid var(--accent); border-radius:8px; padding:9px 12px; background:var(--accent); color:#fff; cursor:pointer; font-size:11px; white-space:nowrap; }
   .workspace-path-row button:disabled { opacity:.65; cursor:wait; }
   .workspace-path-hint { margin:8px 0 0; color:#7a847d; font-size:10.5px; line-height:1.5; }
   #workspaceError { min-height:18px; margin-top:6px; color:#b52d35; font-size:10.5px; }
   .workspace-dialog-actions { display:flex; justify-content:flex-end; gap:7px; margin-top:12px; }
   .workspace-dialog-actions button { border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:#fff; cursor:pointer; font-size:11px; }
-  #workspaceAdd { border-color:#176b52; background:#176b52; color:#fff; }
+  #workspaceAdd { border-color:var(--accent); background:var(--accent); color:#fff; }
   .account-dialog-card { width:min(660px,96vw); max-height:min(760px,92vh); display:flex; flex-direction:column; padding:0; overflow:hidden; border:1px solid var(--line); border-radius:14px; background:#fff; box-shadow:0 20px 60px #18251d2b; }
   .account-dialog-head { display:flex; justify-content:space-between; align-items:center; padding:17px 20px; border-bottom:1px solid #edf0ed; }
   .account-dialog-head h3 { margin:0; font-size:15px; }
@@ -253,7 +255,7 @@
   .account-field label { display:block; margin:0 0 5px; color:#7a847d; font-size:10px; }
   .account-field input { width:100%; min-width:0; padding:9px 10px; border:1px solid var(--line); border-radius:8px; color:var(--ink); font-size:12px; }
   .account-action { margin-top:10px; padding:8px 11px; border:1px solid #d9e5dc; border-radius:8px; background:#f4f8f4; color:#315d46; cursor:pointer; font-size:11px; }
-  .account-action.primary { border-color:#176b52; background:#176b52; color:#fff; }
+  .account-action.primary { border-color:var(--accent); background:var(--accent); color:#fff; }
   .account-note { margin:6px 0 0; color:#89938b; font-size:10.5px; line-height:1.55; }
   .account-dialog-foot { display:flex; justify-content:flex-end; align-items:center; padding:12px 20px; border-top:1px solid #edf0ed; }
   #accountError { min-height:16px; color:#b52d35; font-size:10.5px; }
@@ -274,24 +276,105 @@
     #header .name { font-size:13px; }
     #settings summary { font-size:0; padding:8px 10px; } #settings summary::after { content:'⚙'; font-size:14px; }
     #chat { padding:16px 14px 12px; }
-    .welcome-screen { padding:10px 0; } .welcome-screen h1 { font-size:31px; letter-spacing:-1px; }
-    .starter-label { margin-top:19px; } .quick-queries { gap:6px; } .quick-query { padding:7px 9px; font-size:10.5px; }
     #bar { padding:10px 11px calc(12px + env(safe-area-inset-bottom)); } #bar .in { gap:6px; }
-    .welcome-screen #bar { padding:17px 0 0; } .welcome-screen #bar .in { padding:6px; }
     #task { min-width:0; padding:12px; font-size:13px; } #go { padding:0 15px; }
     .composer-actions { flex-wrap:wrap; gap:4px; } .composer-spacer { display:none; }
     .model-wrap { width:100%; order:2; border-top:1px solid #f0f2ef; padding:7px 5px 0; }
     #model { flex:1; max-width:none; }
     .msg-user .b,.msg-agent { max-width:94%; }
   }
+  /* Vyn Agent — workspace */
+  #side h1 { font-size:18px; letter-spacing:-.6px; }
+  #newChat { text-align:left; border-color:#ccddff; background:var(--accent-soft); color:var(--accent); font-size:14px; }
+  #newChat:hover,.sess.active,.composer-mode:has(input:checked) { background:#e6eeff; color:#235ac9; }
+  .sess .t,.view-tab { font-size:13px; }
+  .sess .ctx-row { display:none; }
+  .sess .ctx-row:has(.high,.full) { display:flex; }
+  .sess .d { color:#697793; font-size:11px; }
+  #auTitle { font-size:20px; font-weight:600; }
+  #auSub { color:var(--muted); font-size:13px; }
+  #auGo.cp { font-size:14px; }
+  .auth-mark { display:flex; align-items:center; gap:10px; font-weight:650; font-size:18px; margin-bottom:20px; }
+  .view-tabs,#model { background:#f2f5fa; }
+  .view-tab.active,.quick-query:hover { color:var(--accent); }
+  #header .sub { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #headLeft > div { min-width:0; }
+  #headLeft .view-tabs { flex:none; }
+  #chat { container-type:inline-size; }
+  #chat:has(.welcome-screen) { max-width:none; background:radial-gradient(ellipse 75% 60% at 50% 35%,#e4eeff,transparent); }
+  .welcome-screen { width:min(786px,100%); text-align:center; padding:32px 0 8vh; }
+  .web-signal { position:relative; display:grid; place-items:center; height:clamp(96px,16vh,154px); pointer-events:none; }
+  .web-signal img { width:clamp(66px,9cqw,90px); filter:drop-shadow(0 10px 18px #307cfa36); }
+  .web-signal svg { position:absolute; width:100cqw; height:min(240px,25cqw); mask-image:linear-gradient(90deg,transparent,#000 12%,transparent 42%,transparent 58%,#000 88%,transparent); }
+  .welcome-screen h1 { color:var(--ink); font-size:clamp(25px,4cqw,40px); letter-spacing:-.025em; margin:0 auto 26px; line-height:1.45; }
+  .quick-queries { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-top:20px; }
+  .quick-query { display:inline-flex; gap:8px; align-items:center; padding:9px 15px; background:#ffffffbc; border:1px solid var(--line); border-radius:30px; color:#455573; font-size:13px; cursor:pointer; }
+  .quick-query svg { width:16px; height:16px; color:var(--accent); }
+  .quick-query:nth-child(2) svg { color:#149571; }
+  .quick-query:nth-child(3) svg { color:#7956cb; }
+  .quick-query:hover { border-color:#98baff; }
+  #bar { border:0; background:transparent; text-align:left; }
+  .welcome-screen #bar { padding:0; }
+  #bar .compose-box { max-width:786px; border:1px solid #cfd8e8; border-radius:21px; padding:13px; box-shadow:0 10px 36px #122d5510; }
+  #bar .compose-box:focus-within { border-color:#679bf2; box-shadow:0 0 0 3px #4384ff19,0 14px 40px #1a4a9d0e; }
+  #bar #task { padding:6px 8px; min-width:0; font-family:inherit; font-size:16px; line-height:1.6; resize:vertical; min-height:50px; max-height:25vh; outline:0; }
+  #bar .composer-actions { border:0; padding:0; margin-top:10px; flex-wrap:wrap; }
+  #bar .composer-mode { font-size:13px; background:#f2f5fa; }
+  #bar .composer-mode:has(input:checked) { color:var(--accent); background:var(--accent-soft); }
+  #bar .model-wrap { min-width:0; padding:0; border:0; order:0; flex:1; width:auto; }
+  #model { min-width:0; flex:1; width:100%; font-size:12px; }
+  #go { display:grid; place-items:center; padding:0; width:38px; min-width:38px; min-height:38px; border-radius:12px; background:linear-gradient(135deg,#348dff,#5162ed); }
+  #go:hover:not(:disabled) { background:#265ff4; }
+  #go.is-stop { color:#ad2940; border:1px solid #f2beca; background:#fff0f3; }
+  #go.is-stop:hover:not(:disabled) { background:#ffe0e6; }
+  #go svg[hidden] { display:none; }
+  #planSlot { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  #planSlot .ctl { border:1px solid var(--line); text-align:left; font-size:12px; }
+  #planSlot .ctl[aria-pressed="true"] { color:var(--accent); background:var(--accent-soft); }
+  .msg-user .b { background:var(--accent-soft); color:var(--ink); border-color:#dae6fe; }
+  .msg-agent .name { color:var(--ink); font-size:13px; letter-spacing:0; gap:8px; justify-content:flex-start; }
+  .msg-agent .cp { margin-left:auto; }
+  .answer { font-size:15px; }
+  @container (max-width:510px) {
+    .quick-queries { gap:5px; }
+    .quick-query { padding:7px; font-size:12px; }
+    .web-signal svg { display:none; }
+  }
+  @media (max-width:680px) {
+    #header .name { display:none; }
+    #header .view-tabs { margin:0; }
+    #headLeft { gap:4px; }
+    #header { padding-inline:7px; }
+    #settings .settings-pop { position:fixed; top:60px; right:8px; max-width:calc(100vw - 16px); }
+    #bar .model-wrap { flex-basis:80px; }
+    .composer-spacer { display:none; }
+  }
+  .side-label { display:flex; align-items:center; justify-content:space-between; color:var(--muted); text-transform:none; letter-spacing:0; font-size:12px; margin:0 15px 4px 18px; }
+  #foldProjects { color:var(--muted); border:0; border-radius:7px; background:transparent; padding:5px; font-size:12px; cursor:pointer; }
+  #foldProjects:hover { background:var(--accent-soft); color:var(--accent); }
+  .web-project { margin-bottom:6px; }
+  .web-project-head { display:flex; align-items:center; gap:4px; border-radius:8px; padding-right:3px; }
+  .web-project-head.current-project { background:var(--accent-soft); }
+  .web-project-fold,.web-project-add { color:var(--ink); border:0; background:transparent; border-radius:8px; cursor:pointer; }
+  .web-project-fold { min-width:0; flex:1; display:flex; align-items:center; gap:9px; text-align:left; padding:7px 8px; font-size:13px; }
+  .web-project-fold:disabled { cursor:default; }
+  .web-project-fold:hover:not(:disabled),.web-project-add:hover { color:var(--accent); background:var(--accent-soft); }
+  .web-project-caret { flex:none; width:6px; height:6px; border-top:1.5px solid var(--muted); border-right:1.5px solid var(--muted); transform:rotate(45deg); }
+  .web-project-fold[aria-expanded="true"] .web-project-caret { transform:rotate(135deg); }
+  .web-project-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .web-project-count { margin-left:auto; color:var(--muted); background:#ebeff7; padding:0 6px; border-radius:20px; font-size:11px; }
+  .web-project-add { width:25px; height:27px; padding:0; font-size:16px; }
+  .web-project-chats { border-left:1px solid var(--line); margin:2px 0 0 11px; padding-left:3px; }
+  .web-project-chats[hidden] { display:none; }
+  .sidebar-empty { color:var(--muted); font-size:12px; padding:8px; }
 </style>
 </head>
 <body>
   <div id="side">
-    <h1><span class="brand-mark">✦</span><span>Research Agent</span></h1>
-    <button id="newChat">＋ เริ่มแชตใหม่</button>
-    <div class="side-label">บทสนทนา</div>
-    <input id="sessSearch" placeholder="⌕  ค้นหาแชต…">
+    <h1><img src="/agent.svg" width="32" height="32" alt=""><span>Vyn Agent</span></h1>
+    <button id="newChat">＋ แชทใหม่</button>
+    <input id="sessSearch" type="search" aria-label="ค้นหาแชต" placeholder="ค้นหาแชต">
+    <div class="side-label"><span id="sidebarListTitle">โปรเจกต์</span><button type="button" id="foldProjects" hidden>พับทั้งหมด</button></div>
     <div id="sessList"></div>
     <button id="export">↓  ส่งออกบทสนทนา</button>
     <div id="sideFoot">บันทึกบทสนทนาไว้ในอุปกรณ์นี้</div>
@@ -301,7 +384,7 @@
       <div id="headLeft">
         <button id="sidebarToggle" aria-label="เปิดรายการบทสนทนา">☰</button>
         <div>
-          <div class="name">ผู้ช่วยค้นคว้า</div>
+          <div class="name">พื้นที่ทำงาน</div>
           <div id="chatWorkspaceLabel" class="sub">โฟลเดอร์โปรเจกต์: กำลังโหลด…</div>
         </div>
         <div class="view-tabs" role="tablist" aria-label="มุมมอง">
@@ -311,13 +394,11 @@
       </div>
       <div id="headRight">
         <details id="settings">
-          <summary>เครื่องมือและตั้งค่า</summary>
+          <summary>เครื่องมือ</summary>
         <div class="settings-pop">
-            <div class="group-title">การตอบและการทำงาน</div>
-            <div style="display:flex;gap:8px">
-              <label style="flex:1;font-size:11px;color:#78808d">ความคิดสร้างสรรค์<input id="temp" class="ctl" type="number" min="0" max="2" step="0.1" value="0.7" title="ความคิดสร้างสรรค์; ค่าต่ำจะตอบตรงขึ้น" style="display:block;margin-top:4px"></label>
-              <label style="flex:1;font-size:11px;color:#78808d">จำนวนขั้นสูงสุด<select id="steps" class="ctl" style="display:block;margin-top:4px"><option>6</option><option selected>12</option><option>18</option><option>24</option></select></label>
-            </div>
+            <div class="group-title">ตัวเลือกการทำงาน</div>
+            <div id="planSlot"></div>
+            <label style="font-size:11px;color:#78808d">ความคิดสร้างสรรค์<input id="temp" class="ctl" type="number" min="0" max="2" step="0.1" value="0.7" title="ความคิดสร้างสรรค์; ค่าต่ำจะตอบตรงขึ้น" style="display:block;margin-top:4px"></label>
             <div class="group-title">ความรู้และเครื่องมือของ agent</div>
             <div class="settings-tools">
               <span id="pbBadge" class="ctl pb-badge" title="กฎที่ agent เรียนรู้">📓 กฎที่เรียนรู้</span>
@@ -325,22 +406,21 @@
             </div>
           </div>
         </details>
-        <button id="userBadge" class="ctl pb-badge" title="โปรไฟล์ผู้ใช้">👤 โปรไฟล์</button>
+        <button id="userBadge" class="ctl pb-badge" title="โปรไฟล์ผู้ใช้">โปรไฟล์</button>
       </div>
     </div>
     <div id="chat"></div>
     <div id="bar">
       <div class="compose-box">
         <div class="in">
-          <input id="task" placeholder="ส่งงานวิจัยให้ agent … (Enter เพื่อส่ง)" autofocus>
-          <button id="stop" hidden>⏹ หยุด</button>
-          <button id="go">ส่ง</button>
+          <textarea id="task" aria-label="ข้อความถึง Vyn Agent" rows="2" placeholder="ถามคำถาม หรือบอกงานที่อยากให้ช่วย…" autofocus></textarea>
         </div>
         <div class="composer-actions">
           <label id="codeModeLabel" class="composer-mode" title="คำสั่ง compile/test จะทำงานใน Docker sandbox ชั่วคราวของโปรเจกต์ที่เลือก"><input id="codeMode" type="checkbox"> เขียนโค้ด</label>
-          <span id="planSlot"></span>
+          <label class="model-wrap"><select aria-label="เลือกโมเดล" id="model" class="ctl"><option value="">กำลังโหลดโมเดล…</option></select></label>
           <span class="composer-spacer"></span>
-          <label class="model-wrap">โมเดล<select id="model" class="ctl"><option value="">กำลังโหลดโมเดล…</option></select></label>
+          <span id="subagentLive" class="subagent-live" role="status"></span>
+          <button id="go" type="button" title="ส่ง (Enter)" aria-label="ส่ง" disabled><svg class="send-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg><svg class="stop-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" hidden><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
         </div>
       </div>
     </div>
@@ -439,19 +519,20 @@ const chat = $("chat"), go = $("go"), modelSel = $("model"), main = $("main"), p
   let mode = me.setup ? "setup" : "login"; // setup → login | register สลับได้ (ยกเว้น setup ติดไว้)
   ov.innerHTML =
     '<div style="background:#fff;border:1px solid #e7e9ee;border-radius:16px;padding:28px;width:min(380px,92vw);box-shadow:0 24px 70px #20242c30">' +
+    '<div class="auth-mark"><img width="34" height="34" src="/agent.svg" alt="">Vyn Agent</div>' +
     '<div class="name" style="margin-bottom:4px" id="auTitle"></div>' +
     '<div class="sub" style="margin-bottom:14px" id="auSub"></div>' +
     '<input id="auName" class="ctl" style="width:100%;margin-bottom:8px" placeholder="ชื่อผู้ใช้" autocomplete="username">' +
     '<input id="auEmail" class="ctl" style="width:100%;margin-bottom:8px;display:none" placeholder="อีเมล" autocomplete="email">' +
     '<input id="auPass" class="ctl" style="width:100%;margin-bottom:8px;display:none" type="password" autocomplete="current-password">' +
     '<div id="auErr" style="color:#ff6b6b;font-size:12px;min-height:16px"></div>' +
-    '<button id="auGo" class="cp" style="width:100%;padding:11px;background:#176b52;color:#fff;border-radius:9px;border:0;font-weight:650;cursor:pointer"></button>' +
-    '<div style="text-align:center;margin-top:12px;font-size:12.5px"><a href="#" id="auSwap" style="color:#176b52"></a></div></div>';
+    '<button id="auGo" class="cp" style="width:100%;padding:11px;background:var(--accent);color:#fff;border-radius:9px;border:0;font-weight:650;cursor:pointer"></button>' +
+    '<div style="text-align:center;margin-top:12px;font-size:12.5px"><a href="#" id="auSwap" style="color:var(--accent)"></a></div></div>';
   document.body.appendChild(ov);
   const paint = () => {
-    const t = { setup: ["🔐 สร้างบัญชีเจ้าของ (ครั้งแรก)", "บัญชีแรกเป็นเจ้าของระบบและจัดการได้ทุกอย่าง", "เริ่มใช้งาน"],
-                login: ["🔐 เข้าสู่ระบบ", "ระบบสมาชิกเปิดใช้อยู่", "เข้าสู่ระบบ"],
-                register: ["📝 สมัครสมาชิกใหม่", "สมัครเองได้เลย — ตั้งต้นเป็นสมาชิก", "สมัครสมาชิก"] }[mode];
+    const t = { setup: ["สร้างบัญชีเจ้าของ (ครั้งแรก)", "บัญชีแรกเป็นเจ้าของระบบและจัดการได้ทุกอย่าง", "เริ่มใช้งาน"],
+                login: ["เข้าสู่ระบบ", "เข้าสู่พื้นที่ทำงานของคุณ", "เข้าสู่ระบบ"],
+                register: ["สมัครสมาชิกใหม่", "สร้างบัญชีเพื่อเริ่มทำงาน", "สมัครสมาชิก"] }[mode];
     ov.querySelector("#auTitle").textContent = t[0];
     ov.querySelector("#auSub").textContent = t[1];
     ov.querySelector("#auGo").textContent = t[2];
@@ -482,7 +563,7 @@ const chat = $("chat"), go = $("go"), modelSel = $("model"), main = $("main"), p
 async function refreshUser(u) {
   const b = $("userBadge");
   if (!b) return;
-  b.textContent = "👤 โปรไฟล์";
+  b.textContent = "โปรไฟล์";
   b.title = "โปรไฟล์ผู้ใช้";
   b.dataset.name = u.name;
 }
@@ -491,7 +572,8 @@ async function refreshUser(u) {
 let sessions = loadSessions();
 let activeId = sessions[0] ? sessions[0].id : null;
 let running = false;
-let aborter = null;
+let activeRunId = null;
+let stopping = false;
 let runSettled = Promise.resolve();
 let resolveRunSettled = null;
 
@@ -508,6 +590,7 @@ function active() { return sessions.find((s) => s.id === activeId); }
 function newSession(workspaceId = curWs) {
   const s = { id: "s" + Date.now() + "-" + Math.random().toString(36).slice(2, 9), title: "แชตใหม่", ts: Date.now(), workspaceId: workspaceId || "", entries: [] };
   sessions.unshift(s);
+  if (collapsedProjects.delete(s.workspaceId)) saveCollapsedProjects();
   activeId = s.id;
   if (workspaceId) curWs = workspaceId;
   localStorage.setItem("agent-ws", curWs);
@@ -539,64 +622,162 @@ function sessionContextEstimate(session) {
   return { used: Math.ceil(recentText / 4), limit: Number(currentOption?.dataset.ctx) || 0, model: modelSel.value || "", measured: false };
 }
 
+const collapsedProjects = new Set(readCollapsedProjects());
+function readCollapsedProjects() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("ra_collapsed_projects") || "[]");
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [];
+  } catch { return []; }
+}
+function saveCollapsedProjects() {
+  try {
+    localStorage.setItem("ra_collapsed_projects", JSON.stringify([...collapsedProjects]));
+  } catch { /* ยังพับแชตในหน้านี้ได้ */ }
+}
 function renderSidebar() {
   const box = $("sessList");
   const q = $("sessSearch").value.trim().toLowerCase();
-  let list = sessions;
-  if (q) {
-    list = sessions.filter((s) =>
-      (s.title || "").toLowerCase().includes(q) ||
-      (s.entries || []).some((e) => (e.text || "").toLowerCase().includes(q))
-    );
+  const list = q ? sessions.filter((s) =>
+    (s.title || "").toLowerCase().includes(q) ||
+    (s.entries || []).some((e) => (e.text || "").toLowerCase().includes(q))
+  ) : sessions;
+  const groups = new Map();
+  if (!q) for (const ws of projectWorkspaces) groups.set(ws.id, []);
+  for (const session of list) {
+    const id = session.workspaceId || "";
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(session);
   }
-  box.innerHTML = "";
-  if (!list.length) {
-    box.innerHTML = '<div style="color:#5b6572;font-size:12px;padding:8px">' + (q ? "ไม่พบแชตที่ค้นหา" : "ยังไม่มีบทสนทนา") + "</div>";
+
+  box.replaceChildren();
+  $("sidebarListTitle").textContent = q ? "ผลการค้นหา" : "โปรเจกต์";
+  const all = $("foldProjects");
+  all.hidden = !!q || !groups.size;
+  const allCollapsed = groups.size > 0 && [...groups.keys()].every((id) => collapsedProjects.has(id));
+  all.textContent = allCollapsed ? "ขยายทั้งหมด" : "พับทั้งหมด";
+  all.onclick = () => {
+    const expanded = [...groups.keys()].some((id) => !collapsedProjects.has(id));
+    collapsedProjects.clear();
+    if (expanded) for (const id of groups.keys()) collapsedProjects.add(id);
+    saveCollapsedProjects();
+    renderSidebar();
+  };
+
+  if (!groups.size) {
+    box.classList.add("sidebar-empty");
+    box.textContent = q ? "ไม่พบแชตที่ค้นหา" : "ยังไม่มีโปรเจกต์";
     return;
   }
-  for (const s of list) {
-    const d = document.createElement("div");
-    d.className = "sess" + (s.id === activeId ? " active" : "");
-    const sessionWorkspace = projectWorkspaces?.find((workspace) => workspace.id === s.workspaceId);
-    const ctx = sessionContextEstimate(s);
-    const remaining = ctx.limit ? Math.max(0, ctx.limit - ctx.used) : null;
-    const ratio = ctx.limit ? Math.min(100, Math.max(0, (ctx.used / ctx.limit) * 100)) : 0;
-    const donutClass = ratio >= 95 ? " full" : ratio >= 80 ? " high" : "";
-    const ctxLabel = remaining == null
-      ? "~" + formatContextCount(ctx.used) + " ใช้ · ยังไม่ทราบที่เหลือ"
-      : "~" + formatContextCount(ctx.used) + " ใช้ · " + formatContextCount(remaining) + " เหลือ";
-    const ctxTitle = "ประมาณการ input context รอบล่าสุด" + (ctx.model ? " · " + ctx.model : "") +
-      (ctx.measured ? " · รวม system prompt, tools และประวัติที่ส่งให้โมเดล" : " · ประเมินจากข้อความแชต ยังไม่มีค่ารอบรันจริง");
-    d.innerHTML = '<div class="row"><div class="t">' + esc(s.title) + '</div><button class="x" title="ลบแชต">✕</button></div>' +
-                  '<div class="d">' + new Date(s.ts).toLocaleString() + (sessionWorkspace ? ' · 📁 ' + esc(sessionWorkspace.name) : "") + "</div>" +
-                  '<div class="ctx-row" title="' + esc(ctxTitle) + '"><span class="ctx-donut' + donutClass + '" style="--ctx-used:' + ratio.toFixed(1) + '%"></span><span>⛁ ' + ctxLabel + "</span></div>";
-    // rename: ดับเบิลคลิกชื่อ
-    d.ondblclick = (ev) => {
-      if (ev.target.classList.contains("x")) return;
-      const t = prompt("เปลี่ยนชื่อแชต:", s.title);
-      if (t && t.trim()) { s.title = t.trim().slice(0, 60); saveSessions(); renderSidebar(); }
-    };
-    d.onclick = () => activateSession(s.id);
-    d.querySelector(".x").onclick = (ev) => {
-      ev.stopPropagation();
-      if (!confirm("ลบแชต \"" + s.title + "\" ?")) return;
-      const isThis = s.id === activeId;
-      if (isThis && running) { void stopActiveRun().then(() => removeSession(s.id)); return; }
-      removeSession(s.id);
-    };
-    function removeSession(id) {
-      const isThis = id === activeId;
-      sessions = sessions.filter((x) => x.id !== id);
-      if (isThis) {
-        activeId = sessions[0] ? sessions[0].id : null;
-        const next = active();
-        curWs = next?.workspaceId || "";
-      }
-      saveSessions(); renderSidebar(); renderChat();
-      if (isThis) { localStorage.setItem("agent-ws", curWs); void onWorkspaceChange(); }
+  box.classList.remove("sidebar-empty");
+  let index = 0;
+  for (const [id, chats] of groups) {
+    const workspace = projectWorkspaces.find((ws) => ws.id === id);
+    const group = document.createElement("div");
+    group.className = "web-project";
+    const head = document.createElement("div");
+    head.className = "web-project-head";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "web-project-fold";
+    toggle.disabled = !!q;
+    const caret = document.createElement("span");
+    caret.setAttribute("aria-hidden", "true");
+    caret.className = "web-project-caret";
+    const label = document.createElement("span");
+    label.className = "web-project-name";
+    label.textContent = workspace?.name || (id ? "โปรเจกต์ไม่พร้อมใช้งาน" : "ทั่วไป");
+    if (workspace?.dir) toggle.title = workspace.dir;
+    const count = document.createElement("span");
+    count.className = "web-project-count";
+    count.textContent = chats.length;
+    count.setAttribute("aria-label", chats.length + " แชต");
+    toggle.append(caret, label, count);
+    head.append(toggle);
+    if (workspace) {
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "web-project-add";
+      add.textContent = "+";
+      const addLabel = "แชตใหม่ใน " + workspace.name;
+      add.title = addLabel;
+      add.setAttribute("aria-label", addLabel);
+      add.onclick = () => { void startChatInWorkspace(id); };
+      head.append(add);
     }
-    box.appendChild(d);
+    const items = document.createElement("div");
+    items.id = "project-chats-" + index++;
+    items.className = "web-project-chats";
+    toggle.setAttribute("aria-controls", items.id);
+    const setExpanded = (expanded) => {
+      toggle.setAttribute("aria-expanded", String(expanded));
+      items.hidden = !expanded;
+      head.classList.toggle("current-project", !expanded && chats.some((s) => s.id === activeId));
+    };
+    setExpanded(!!q || !collapsedProjects.has(id));
+    toggle.onclick = () => {
+      if (collapsedProjects.has(id)) collapsedProjects.delete(id);
+      else collapsedProjects.add(id);
+      saveCollapsedProjects();
+      setExpanded(!collapsedProjects.has(id));
+      const hasExpanded = [...groups.keys()].some((key) => !collapsedProjects.has(key));
+      all.textContent = hasExpanded ? "พับทั้งหมด" : "ขยายทั้งหมด";
+    };
+    if (!chats.length) {
+      const empty = document.createElement("div");
+      empty.className = "sidebar-empty";
+      empty.textContent = "ยังไม่มีแชต";
+      items.append(empty);
+    }
+    for (const session of chats) items.append(createSidebarChat(session));
+    group.append(head, items);
+    box.append(group);
   }
+}
+function createSidebarChat(s) {
+  const d = document.createElement("div");
+  d.className = "sess" + (s.id === activeId ? " active" : "");
+  const ctx = sessionContextEstimate(s);
+  const remaining = ctx.limit ? Math.max(0, ctx.limit - ctx.used) : null;
+  const ratio = ctx.limit ? Math.min(100, Math.max(0, (ctx.used / ctx.limit) * 100)) : 0;
+  const donutClass = ratio >= 95 ? " full" : ratio >= 80 ? " high" : "";
+  const ctxLabel = remaining == null
+    ? "~" + formatContextCount(ctx.used) + " ใช้ · ยังไม่ทราบที่เหลือ"
+    : "~" + formatContextCount(ctx.used) + " ใช้ · " + formatContextCount(remaining) + " เหลือ";
+  const ctxTitle = "ประมาณการ input context รอบล่าสุด" + (ctx.model ? " · " + ctx.model : "") +
+    (ctx.measured ? " · รวม system prompt, tools และประวัติที่ส่งให้โมเดล" : " · ประเมินจากข้อความแชต ยังไม่มีค่ารอบรันจริง");
+  d.title = s.title + " · " + new Date(s.ts).toLocaleString() + "\n" + ctxLabel + " · " + ctxTitle;
+  d.innerHTML = '<div class="row"><div class="t">' + esc(s.title) + '</div><button class="x" title="ลบแชต">✕</button></div>' +
+                '<div class="ctx-row" title="' + esc(ctxTitle) + '"><span class="ctx-donut' + donutClass + '" style="--ctx-used:' + ratio.toFixed(1) + '%"></span><span>⛁ ' + ctxLabel + "</span></div>";
+  // rename: ดับเบิลคลิกชื่อ
+  d.ondblclick = (ev) => {
+    if (ev.target.classList.contains("x")) return;
+    const t = prompt("เปลี่ยนชื่อแชต:", s.title);
+    if (t && t.trim()) { s.title = t.trim().slice(0, 60); saveSessions(); renderSidebar(); }
+  };
+  d.tabIndex = 0;
+  d.onclick = () => activateSession(s.id);
+  d.onkeydown = (event) => {
+    if (event.target === d && event.key === "Enter") void activateSession(s.id);
+  };
+  d.querySelector(".x").onclick = (ev) => {
+    ev.stopPropagation();
+    if (!confirm("ลบแชต \"" + s.title + "\" ?")) return;
+    const isThis = s.id === activeId;
+    if (isThis && running) { void stopActiveRun().then(() => removeSession(s.id)); return; }
+    removeSession(s.id);
+  };
+  function removeSession(id) {
+    const isThis = id === activeId;
+    sessions = sessions.filter((x) => x.id !== id);
+    if (isThis) {
+      activeId = sessions[0] ? sessions[0].id : null;
+      const next = active();
+      curWs = next?.workspaceId || "";
+    }
+    saveSessions(); renderSidebar(); renderChat();
+    if (isThis) { localStorage.setItem("agent-ws", curWs); void onWorkspaceChange(); }
+  }
+  return d;
 }
 $("sessSearch").addEventListener("input", renderSidebar);
 
@@ -641,18 +822,35 @@ const TOOL_LABELS = { web_search: "search", web_fetch: "fetch", research_subagen
 const tallyLine = (e, t) => {
   if (!e.counts) e.counts = {};
   const c = e.counts;
-  let m = t.match(/── step (\d+)/); if (m) c.step = +m[1];
-  m = t.match(/→ (\w+)\(/);
+  const progress = /^◈ (goal|phase|check) (.+)$/.exec(t);
+  if (progress) {
+    const [, key, value] = progress;
+    c[key] = value;
+    if (key === "phase" && value.startsWith("กำลังทบทวน")) c.reviewed = true;
+    if (key === "check") c.phase = "กำลังสรุปผลตรวจ";
+  }
+  let m = t.match(/→ (\w+)\(/);
   if (m && TOOL_ICONS[m[1]]) c[m[1]] = (c[m[1]] || 0) + 1;
   else if (m && m[1] !== "FINAL") c.custom = (c.custom || 0) + 1; // custom tool ที่ agent สร้างเอง
   if (lineClass(t) === "err") c.errs = (c.errs || 0) + 1;
   m = t.match(/⛁\s*~?([\d,]+) tok in\b/i);
   if (m) c.contextUsed = Math.max(c.contextUsed || 0, parseInt(m[1].replace(/,/g, ""), 10));
-  if (t.includes("⛁") && !/total/i.test(t)) {
+  m = t.trim().match(/^⛁ usage main=(\d+) sub=(\d+) total=(\d+) budget=(\d+)$/);
+  if (m) {
+    const [main, sub, total] = m.slice(1, 4).map(Number);
+    c.usage = { main, sub, total };
+    c.tok = total; // ยอดสรุปแทนยอดชั่วคราวทั้งหมด แม้ส่ง log ซ้ำหรือยอดเป็นศูนย์
+  } else if (!c.usage && t.includes("⛁") && !/total/i.test(t)) {
     m = t.match(/~?([\d,]+) tok/);
     if (m) c.tok = (c.tok || 0) + parseInt(m[1].replace(/,/g, ""), 10);
   }
 };
+
+function formatUsage(c) {
+  if (!c.usage) return c.tok.toLocaleString() + " tok";
+  const { main, sub, total } = c.usage;
+  return `Main ${main.toLocaleString()} · Sub ${sub.toLocaleString()} · รวม ${total.toLocaleString()} tok`;
+}
 
 function entryNode(e) {
   if (e.type === "user") {
@@ -674,6 +872,7 @@ function entryNode(e) {
       "</div>";
     const btn = d.querySelector(".plan-approve");
     if (btn) btn.onclick = () => {
+      if (running) return;
       e.approved = true; updateEntry(e); saveSessions();
       run({ task: "ผู้ใช้อนุมัติแผนแล้ว — ทำงานตามแผนนี้ทั้งหมดตามลำดับ: " + (p.title || ""), approvedPlan: p });
     };
@@ -683,17 +882,44 @@ function entryNode(e) {
     if (e.lines && !e.counts) e.lines.forEach((l) => tallyLine(e, l)); // บทสนทนาเก่า
     const c = e.counts || {};
     const parts = [];
-    parts.push(e.done ? '<span class="done">✅</span>' : '<span class="spin"></span>');
-    if (c.step) parts.push('⚡ <b>' + c.step + '</b> steps');
+    parts.push(c.budgetStopped ? '<span class="e">⏹ หยุดก่อนจบงาน</span>' :
+      e.done ? '<span class="done">✅</span>' : '<span class="spin"></span>');
+    if (!e.done && c.phase) parts.push(esc(c.phase));
     for (const k in TOOL_ICONS) if (c[k]) parts.push(TOOL_ICONS[k] + ' <b>' + c[k] + '</b> ' + TOOL_LABELS[k]);
     if (c.custom) parts.push('🧩 <b>' + c.custom + '</b> custom');
     if (c.queued) parts.push('⏳ queued');
-    if (c.tok) parts.push('<span class="tok">⛁ <b>' + c.tok.toLocaleString() + '</b> tok</span>');
+    if (c.usage || c.tok) parts.push('<span class="tok" title="โทเคนที่ใช้ในลูป Main และ Sub รวมค่าประมาณเมื่อโมเดลไม่รายงานยอด">⛁ ' + esc(formatUsage(c)) + '</span>');
     if (c.errs) parts.push('<span class="e">⚠ <b>' + c.errs + '</b> errors</span>');
     const d = document.createElement("div"); d.className = "msg-agent";
     const runsHtml = e.runs && e.runs.length
       ? '<button class="run-link">🧪 ดูผลการรัน ' + e.runs.length + ' คำสั่ง</button>' : "";
     d.innerHTML = '<div class="chips">' + parts.join('<span style="opacity:.4">·</span>') + '</div>' + runsHtml;
+    if (c.goal || c.check || e.runs?.length) {
+      const note = document.createElement("div");
+      note.className = "work-note";
+      if (c.goal) note.innerHTML = "<div><b>เป้าหมาย</b> " + esc(c.goal) + "</div>";
+      if (c.reviewed) note.insertAdjacentHTML("beforeend", "<div>ขอให้ตรวจซ้ำหลังแก้ไฟล์</div>");
+      if (c.check) {
+        const check = document.createElement("div");
+        if (c.check.startsWith("ยัง")) check.className = "gap";
+        check.textContent = c.check;
+        note.append(check);
+      }
+      if (e.runs?.length) {
+        const evidence = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "หลักฐานการรัน · " + e.runs.length + " คำสั่ง";
+        evidence.append(summary);
+        for (const r of e.runs) {
+          const item = document.createElement("pre");
+          if (r.code) item.className = "gap";
+          item.textContent = r.cmd + "\nexit " + r.code + " · " + r.ms + " ms\n" + r.text;
+          evidence.append(item);
+        }
+        note.append(evidence);
+      }
+      d.prepend(note);
+    }
     const runLink = d.querySelector(".run-link");
     if (runLink) runLink.onclick = () => showProjectView("runs");
     return d;
@@ -703,7 +929,7 @@ function entryNode(e) {
     const showCopy = e.text && e.text.length > 0 && !e.streaming;
     // ระหว่าง stream ใช้ข้อความดิบ (ถูกกว่า md ทุก delta) — ครั้งสุดท้ายค่อยแต่ง markdown
     const body = e.streaming ? esc(e.text || "") : md(e.text || "");
-    d.innerHTML = '<div class="name">AGENT REPLY' + (showCopy ? '<button class="cp">copy</button>' : '') + '</div>' +
+    d.innerHTML = '<div class="name"><img src="/agent.svg" width="22" height="22" alt="">Vyn Agent' + (showCopy ? '<button class="cp">copy</button>' : '') + '</div>' +
                   '<div class="answer' + (e.streaming ? " streaming" : "") + '">' + body + "</div>";
     if (showCopy) d.querySelector(".cp").onclick = () => {
       navigator.clipboard.writeText(e.text).then(() => {
@@ -730,21 +956,45 @@ function renderChat() {
   } else {
     const welcome = document.createElement("section");
     welcome.className = "welcome-screen";
-    welcome.innerHTML = '<div class="welcome-kicker">พื้นที่ค้นคว้า</div>' +
-      '<h1>ค้นคว้าเรื่องอะไรอยู่?</h1>' +
-      '<p class="intro">ถามคำถาม เลือกโหมดทำงาน แล้วดูคำตอบพร้อมที่มาของข้อมูล</p>' +
-      '<div class="starter-label">ตัวอย่างคำถาม</div>' +
-      '<div class="quick-queries">' +
-        '<button class="quick-query" data-prompt="ค้นคว้าข้อมูลเกี่ยวกับ … จากแหล่งที่เชื่อถือได้ สรุปประเด็นสำคัญพร้อมแหล่งอ้างอิง">ค้นคว้าพร้อมแหล่งอ้างอิง</button>' +
-        '<button class="quick-query" data-prompt="ช่วยสรุปข้อมูลต่อไปนี้ให้เข้าใจง่าย แยกเป็นประเด็นสำคัญ: …">สรุปประเด็นสำคัญ</button>' +
-        '<button class="quick-query" data-prompt="เปรียบเทียบ … กับ … โดยสรุปจุดเหมือน จุดต่าง ข้อดี และข้อจำกัด">เปรียบเทียบตัวเลือก</button>' +
-      '</div><div class="starter-foot">คำตอบจากการค้นคว้าจะแสดงแหล่งข้อมูลไว้ในบทสนทนา</div>';
-    welcome.querySelectorAll("[data-prompt]").forEach((card) => {
-      card.onclick = () => { $("task").value = card.dataset.prompt; $("task").focus(); };
-    });
-    welcome.appendChild(promptBar);
+    const code = promptBar.querySelector("#codeMode").checked;
+    const ideas = code ? [
+      ["สำรวจโปรเจกต์", "สำรวจโครงสร้างโปรเจกต์นี้ อธิบายส่วนสำคัญและวิธีเริ่มรัน โดยยังไม่แก้ไฟล์", "M3 19V5h7l2 3h9v11Z"],
+      ["ตรวจหาบั๊ก", "ตรวจโค้ดในโปรเจกต์นี้ หาจุดที่อาจทำงานผิดพลาด พร้อมอธิบายวิธีทดสอบ", "M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 5 5"],
+      ["เขียนเทสต์", "ช่วยเขียนเทสต์สำหรับ … โดยใช้รูปแบบเดียวกับเทสต์เดิมของโปรเจกต์", "M3 5h18v14H3ZM7 9l3 3-3 3m6 0h4"],
+    ] : [
+      ["ค้นคว้าข้อมูล", "ค้นคว้าเรื่อง … สรุปข้อค้นพบสำคัญพร้อมลิงก์แหล่งข้อมูลที่ตรวจสอบได้", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M3 12h18M12 3Q4 12 12 21Q20 12 12 3"],
+      ["สรุปเนื้อหา", "สรุปใจความสำคัญและสิ่งที่ควรทำต่อจากเนื้อหาต่อไปนี้\n", "M5 3h14v18H5ZM9 8h6m-6 4h6m-6 4h3"],
+      ["เปรียบเทียบ", "เปรียบเทียบ … กับ … เป็นตาราง พร้อมข้อดี ข้อจำกัด และคำแนะนำ", "M8 4v16M16 4v16M4 8l4-4 4 4m0 8 4 4 4-4"],
+    ];
+    const curves = Array.from({ length:31 }, (_,i) => {
+      const t=i/30;
+      return `<path stroke="${i%2 ? "#476bfd" : "#14b9ef"}" d="M-15 ${118+62*t} C150 ${-80+418*t} 244 ${288-274*t} 468 128 S715 ${8+220*t} 839 ${115+24*t} S1014 ${304-300*t} 1115 ${88+58*t}"/>`;
+    }).join("");
+    welcome.innerHTML = '<div class="web-signal" aria-hidden="true"><svg viewBox="0 0 1100 260" preserveAspectRatio="none" fill="none" stroke-opacity=".32">' +
+      curves + '</svg><img src="/agent.svg" alt=""></div><h1>' +
+      (code ? "วันนี้อยากพัฒนาอะไร?" : "วันนี้ให้ช่วยอะไรดี?") + '</h1>';
+    const prompts = document.createElement("div");
+    prompts.className = "quick-queries";
+    for (const [label, prompt, path] of ideas) {
+      const card = document.createElement("button");
+      card.className = "quick-query";
+      card.title = prompt;
+      card.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + path + '"/></svg>';
+      card.append(label);
+      card.onclick = () => {
+        const field = $("task");
+        if (!field.value.trim()) field.value = prompt;
+        field.focus();
+        const index = field.value.indexOf("…");
+        if (index >= 0) field.setSelectionRange(index, index+1);
+        syncComposerAction();
+      };
+      prompts.append(card);
+    }
+    welcome.append(promptBar, prompts);
     chat.appendChild(welcome);
   }
+  syncComposerAction();
   chat.scrollTop = 1e9;
 }
 // แค่ append entry ล่าสุด ไม่ re-render ทั้งความ (กันดีด UI ระหว่าง log/delta ไหล)
@@ -753,6 +1003,7 @@ function appendEntry(e) { const s = active(); if (!s) return; if (chat.querySele
 function updateEntry(e) {
   const node = entryNode(e);
   const target = [...chat.children].find((c) => c._eid === e.n);
+  if (target?.querySelector(".work-note details[open]")) node.querySelector(".work-note details")?.setAttribute("open", "");
   if (target) chat.replaceChild(node, target); else { chat.appendChild(node); }
   node._eid = e.n; chat.scrollTop = 1e9;
 }
@@ -762,22 +1013,23 @@ function updateEntry(e) {
   try {
     const st = JSON.parse(localStorage.getItem("ra_set") || "{}");
     if (typeof st.temp === "number") $("temp").value = st.temp;
-    if (st.steps) $("steps").value = st.steps;
     if (st.codeMode) $("codeMode").checked = true;
   } catch {}
 })();
 function saveSettings() {
   try {
-    localStorage.setItem("ra_set", JSON.stringify({ temp: parseFloat($("temp").value), steps: parseInt($("steps").value, 10), codeMode: $("codeMode").checked }));
+    localStorage.setItem("ra_set", JSON.stringify({ temp: parseFloat($("temp").value), codeMode: $("codeMode").checked }));
   } catch {}
 }
 $("temp").addEventListener("change", saveSettings);
-$("steps").addEventListener("change", saveSettings);
+function syncMode() {
+  $("task").placeholder = $("codeMode").checked ? "อธิบายสิ่งที่ต้องการสร้างหรือแก้ไข…" : "ถามคำถาม หรือบอกงานที่อยากให้ช่วย…";
+}
+syncMode();
 $("codeMode").addEventListener("change", () => {
   saveSettings();
-  $("task").placeholder = $("codeMode").checked
-    ? "ส่งงาน dev … อ่าน/แก้ไฟล์, รันคำสั่ง, สร้าง tool ใหม่ (Enter เพื่อส่ง)"
-    : "ส่งงานวิจัยให้ agent … (Enter เพื่อส่ง)";
+  syncMode();
+  if (chat.querySelector(".welcome-screen")) renderChat();
 });
 
 /* ================= playbook badge (Circuit 1) ================= */
@@ -877,45 +1129,32 @@ async function refreshEv() {
 refreshEv();
 
 /* ================= Tier 1: 📋 plan toggle · ⛁ ctx badge · 📝 AGENTS.md · 🔒 checkpoints ================= */
-let planOn = false;
-const planBtn = document.createElement("button");
-planBtn.type = "button";
-planBtn.className = "composer-mode";
-planBtn.title = "โหมดวางแผน: agent เสนอแผนก่อน → คุณกดอนุมัติในแชต → agent ลงมือตามแผน";
-planBtn.textContent = "📋 แผน: ปิด";
-planBtn.className = "ctl pb-badge";
-planBtn.onclick = () => {
+let planOn = false, specOn = false, delegateOn = true;
+function modeButton(label, title, toggle) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ctl pb-badge";
+  button.textContent = label;
+  button.title = title;
+  button.onclick = () => { toggle(); syncOptions(); };
+  return button;
+}
+const planBtn = modeButton("วางแผนก่อนลงมือ", "รอคุณตรวจและอนุมัติแผน", () => {
   planOn = !planOn;
-  // แผนกับสเปกเป็นคนละโหมด — เปิดแผนต้องปิดสเปก
-  if (planOn) { specOn = false; specBtn.textContent = "📐 สเปก: ปิด"; }
-  planBtn.textContent = planOn ? "📋 แผน: เปิด" : "📋 แผน: ปิด";
-};
-
-/* ================= §5 spec mode (Kiro): requirements → design → tasks ================= */
-let specOn = false;
-const specBtn = document.createElement("button");
-specBtn.type = "button";
-specBtn.className = "ctl pb-badge";
-specBtn.title = "โหมดสเปก (Kiro): agent เขียน requirements → design → tasks ก่อนลงมือ → คุณอนุมัติ";
-specBtn.textContent = "📐 สเปก: ปิด";
-specBtn.onclick = () => {
+  if (planOn) specOn = false;
+});
+const specBtn = modeButton("เขียนสเปก", "ระบุความต้องการ ออกแบบ และแบ่งงาน", () => {
   specOn = !specOn;
-  // แผนกับสเปกเป็นคนละโหมด — เปิดสเปกต้องปิดแผน
-  if (specOn) { planOn = false; planBtn.textContent = "📋 แผน: ปิด"; }
-  specBtn.textContent = specOn ? "📐 สเปก: เปิด" : "📐 สเปก: ปิด";
-};
-
-/* ================= รอบ #15: 🧩 มอบงานย่อย (main แตกงาน → sub ทำ → main ตรวจ) ================= */
-let delegateOn = true;
-const delegateBtn = document.createElement("button");
-delegateBtn.type = "button";
-delegateBtn.className = "ctl pb-badge";
-delegateBtn.title = "โหมดมอบงานย่อย: main แตกงานเป็นชิ้นเล็กที่ตรวจได้ → ให้ sub-agent ทำ → main ตรวจผ่านแล้วค่อยรวม";
-delegateBtn.textContent = "🧩 มอบงาน: เปิด";
-delegateBtn.onclick = () => {
-  delegateOn = !delegateOn;
-  delegateBtn.textContent = delegateOn ? "🧩 มอบงาน: เปิด" : "🧩 มอบงาน: ปิด";
-};
+  if (specOn) planOn = false;
+});
+const delegateBtn = modeButton("มอบงานย่อย", "ให้ Agent แบ่งงานและตรวจผล", () => { delegateOn = !delegateOn; });
+function syncOptions() {
+  for (const [button, on] of [[planBtn, planOn], [specBtn, specOn], [delegateBtn, delegateOn]]) {
+    button.setAttribute("aria-pressed", String(on));
+  }
+  $("settings").querySelector("summary").textContent = planOn ? "เครื่องมือ · วางแผน" : specOn ? "เครื่องมือ · สเปก" : "เครื่องมือ";
+}
+syncOptions();
 
 const ctxBadge = document.createElement("span");
 ctxBadge.className = "ctl pb-badge";
@@ -1457,7 +1696,7 @@ function renderProjectPicker() {
 async function stopActiveRun() {
   if (!running) return;
   const settled = runSettled;
-  aborter?.abort();
+  requestStop();
   await settled;
 }
 async function startChatInWorkspace(workspaceId) {
@@ -1591,8 +1830,10 @@ $("keySave").onclick = async () => {
     const r = await (await fetch("/api/models")).json();
     modelSel.innerHTML = "";
     const def = document.createElement("option");
-    def.value = r.default; def.textContent = "⭐ " + r.default + " (default)";
-    def.dataset.ctx = ((r.models.find((m) => m.id === r.default) || {}).context) || 0;
+    const current = r.models.find((m) => m.id === r.default);
+    def.value = r.default || "";
+    def.textContent = current?.name || r.default || "โมเดลเริ่มต้น";
+    def.dataset.ctx = current?.context || 0;
     modelSel.appendChild(def);
     const free = r.models.filter((m) => m.free && m.tools).sort((a, b) => (b.context || 0) - (a.context || 0));
     const g = document.createElement("optgroup");
@@ -1616,7 +1857,42 @@ $("keySave").onclick = async () => {
 })();
 
 /* ================= run (streaming + stop + history) ================= */
+function syncComposerAction() {
+  const label = stopping ? "กำลังหยุด…" : running ? "หยุด" : "ส่ง";
+  go.setAttribute("aria-label", label);
+  go.title = label;
+  go.classList.toggle("is-stop", running);
+  go.disabled = stopping || (!running && !$("task").value.trim());
+  go.querySelector(".send-icon").toggleAttribute("hidden", running);
+  go.querySelector(".stop-icon").toggleAttribute("hidden", !running);
+  document.querySelectorAll(".plan-approve").forEach((button) => { button.disabled = running; });
+}
+
+async function sendStop(runId) {
+  try {
+    const response = await fetch("/api/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId }),
+    });
+    if (!response.ok && response.status !== 404) throw new Error("ส่งคำสั่งหยุดไม่สำเร็จ ลองอีกครั้งได้");
+  } catch (error) {
+    if (activeRunId !== runId) return;
+    stopping = false;
+    syncComposerAction();
+    appendEntry({ type: "error", text: error.message });
+  }
+}
+
+function requestStop() {
+  if (!running || stopping) return;
+  stopping = true;
+  syncComposerAction();
+  if (activeRunId) void sendStop(activeRunId);
+}
+
 async function run(ov = {}) {
+  const activeSubagents = new Set();
   const task = ov.task || $("task").value.trim();
   if (!task || running) return;
   if (!active()) newSession();
@@ -1625,18 +1901,17 @@ async function run(ov = {}) {
 
   running = true;
   runSettled = new Promise((resolve) => { resolveRunSettled = resolve; });
-  go.disabled = true; $("stop").hidden = false; $("task").value = "";
+  if (!ov.task) $("task").value = "";
+  syncComposerAction();
   const userE = { type: "user", text: task };
   const actE  = {
     type: "activity", counts: {}, done: false,
     model: modelSel.value || "",
     modelContext: Number(modelSel.selectedOptions?.[0]?.dataset.ctx) || 0,
   };
-  appendEntry(userE); appendEntry(actE); saveSessions();
 
-  // ประวัติ Q&A ก่อนหน้าของแชตนี้ (ตัด entry 2 ทีที่เพิ่ง append) → agent จำบริบท cross-turn
+  // ประวัติก่อนเพิ่มข้อความใหม่
   const conversation = s.entries
-    .slice(0, s.entries.length - 2)
     .filter((e) => e.type === "user" || (e.type === "answer" && e.text))
     .map((e) => ({ role: e.type === "user" ? "user" : "assistant", content: String(e.text) }));
   // ⚠️ ส่ง "ดิบ" ให้ agent ตัดเอง (คู่กับ Rust: store.ts ส่ง history ดิบ)
@@ -1645,11 +1920,11 @@ async function run(ov = {}) {
 
   const body = {
     task,
+    queue: false,
     model: modelSel.value || undefined,
     // AFFECT ใช้โมเดลหลักเสมอ (รอบ 14) — ไม่มีตัวเลือกโมเดลที่ 2
     history,
     temp: $("temp").value === "" ? undefined : parseFloat($("temp").value),
-    maxSteps: parseInt($("steps").value, 10) || undefined,
     mode: $("codeMode").checked ? "code" : undefined,
     // Tier 1 plan mode: รอบวางแผน (agent ห้ามลงมือ) หรือแผนที่อนุมัติแล้ว (ลงมือตามแผน)
     planMode: planOn && !ov.approvedPlan ? true : undefined,
@@ -1663,15 +1938,22 @@ async function run(ov = {}) {
   };
 
   let liveE = null; // bubble คำตอบที่กำลังไหล (streaming)
+  let accepted = false;
+  let answered = false;
   try {
-    aborter = new AbortController();
     const res = await fetch("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: aborter.signal,
     });
-    if (!res.ok || !res.body) throw new Error((await res.text()) || "stream failed");
+    if (!res.ok || !res.body) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error || "เปิดการสนทนาไม่สำเร็จ");
+    }
+    accepted = true;
+    appendEntry(userE); appendEntry(actE); saveSessions();
+    activeRunId = res.headers.get("X-Agent-Run");
+    if (stopping && activeRunId) void sendStop(activeRunId);
 
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = "";
@@ -1679,7 +1961,10 @@ async function run(ov = {}) {
       const { done, value } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
-      for (const raw of buf.split("\n\n")) {
+      // อ่านเฉพาะ event ที่ครบ เผื่อยอด usage หรือคำตอบสุดท้ายถูกแบ่งข้าม chunk
+      const events = buf.split(/\r?\n\r?\n/);
+      buf = events.pop();
+      for (const raw of events) {
         const ev = raw.replace(/^data: /, "").trim();
         if (!ev.startsWith("{")) continue;
         const { type, data } = JSON.parse(ev);
@@ -1687,7 +1972,16 @@ async function run(ov = {}) {
         if (type === "run") { // เก็บผลรันเป็นแท็บแยก และเปิดให้ดูผลล่าสุดได้ทันที
           actE.runs = actE.runs || []; actE.runs.push(data); updateEntry(actE); showProjectView("runs");
         }
-        if (type === "log" && data) { tallyLine(actE, data); updateEntry(actE); }
+        if (type === "log" && data) {
+          const taskStatus = /^🧩 task (.+) · (running|pending|verifying|passed|failed|escalated|reverting|reverted)$/.exec(data);
+          if (taskStatus) {
+            if (taskStatus[2] === "running") activeSubagents.add(taskStatus[1]);
+            else activeSubagents.delete(taskStatus[1]);
+            const count = activeSubagents.size;
+            $("subagentLive").textContent = count ? "Subagent" + (count > 1 ? " ×" + count : "") + " กำลังทำงาน" : "";
+          }
+          tallyLine(actE, data); updateEntry(actE);
+        }
         if (type === "plan") { // Tier 1: การ์ดแผน — สร้างใหม่ครั้งแรก แล้ว update สดตาม plan_done
           const had = s.entries.find((e) => e.type === "plan" && e.plan && e.plan.id === data.id);
           if (had) { had.plan = data; updateEntry(had); }
@@ -1699,6 +1993,7 @@ async function run(ov = {}) {
           liveE.text += data; updateEntry(liveE);
         }
         if (type === "answer") {
+          answered = true;
           if (!liveE) { liveE = { type: "answer", text: String(data ?? "") }; appendEntry(liveE); }
           else { liveE.text = String(data ?? ""); liveE.streaming = false; }
           liveE.done = true; updateEntry(liveE); liveE = null;
@@ -1708,21 +2003,26 @@ async function run(ov = {}) {
           appendEntry({ type: "error", text: String(data) });
           actE.done = true; }
       }
-      buf = buf.split("\n\n").pop();
     }
     // ถ้า stream จบไปโดยไม่มี answer/error ให้ปิด spinner ไปก่อน
     if (!actE.done) actE.done = true;
     updateEntry(actE);
-  } catch (e) {
-    if (e.name === "AbortError") {
-      appendEntry({ type: "error", text: "⏹ หยุดงานตามคำสั่งผู้ใช้" });
-    } else {
-      appendEntry({ type: "error", text: e.message });
+    if (liveE) { liveE.streaming = false; updateEntry(liveE); }
+    if (stopping && !answered) {
+      appendEntry({ type: "answer", text: "หยุดงานตามคำสั่งผู้ใช้" });
     }
-    actE.done = true; updateEntry(actE);
+  } catch (e) {
+    if (!accepted && !ov.task && !$("task").value.trim()) $("task").value = task;
+    appendEntry({ type: "error", text: e.message });
+    if (accepted) {
+      actE.done = true;
+      updateEntry(actE);
+    }
   } finally {
-    running = false; aborter = null;
-    go.disabled = false; $("stop").hidden = true;
+    $("subagentLive").textContent = "";
+    running = false;
+    stopping = false;
+    activeRunId = null;
     // Tier 1: badge cost/context — token ที่ใช้ไปกับความจุ context ของ model ที่เลือก
     try {
       const opt = modelSel.selectedOptions && modelSel.selectedOptions[0];
@@ -1732,35 +2032,37 @@ async function run(ov = {}) {
       ctxBadge.textContent = "⛁ " + fmt(tok) + (mctx ? " / " + fmt(mctx) + " · " + Math.min(100, Math.round((tok / mctx) * 100)) + "% ctx" : "");
       ctxBadge.title = "ประมาณ input context สูงสุดของรันล่าสุด" + (mctx ? " · model " + fmt(mctx) + " tok" : " · ไม่รู้ความจุ model");
     } catch {}
-    saveSessions(); renderChat(); renderSidebar(); refreshPb(); refreshSk(); refreshEv(); refreshCk(); $("task").focus();
+    saveSessions(); renderChat(); renderSidebar(); refreshPb(); refreshSk(); refreshEv(); refreshCk();
+    syncComposerAction();
+    $("task").focus();
     const settle = resolveRunSettled;
     resolveRunSettled = null;
     settle?.();
   }
 }
-go.onclick = run;
-$("stop").onclick = () => aborter && aborter.abort();
-$("task").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); run(); } });
+go.onclick = () => running ? requestStop() : void run();
+$("task").addEventListener("input", syncComposerAction);
+$("task").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); run(); } });
 
 /* ================= export แชตเป็น markdown ================= */
 $("export").onclick = () => {
   const s = active();
   if (!s || !s.entries.length) return alert("ไม่มีเนื้อหาให้ export");
-  let out = "# " + (s.title || "Research Agent chat") + "\n\n";
+  let out = "# " + (s.title || "Vyn Agent") + "\n\n";
   for (const e of s.entries) {
     if (e.type === "user") out += "## 🧑 ผู้ใช้\n\n" + e.text + "\n\n";
     else if (e.type === "activity") {
       const c = e.counts || {};
       const bits = [];
-      if (c.step) bits.push("⚡" + c.step + " steps");
       if (c.web_search) bits.push("🔍" + c.web_search);
       if (c.web_fetch) bits.push("🌐" + c.web_fetch);
       if (c.research_subagent) bits.push("👥" + c.research_subagent);
-      if (c.tok) bits.push("⛁~" + c.tok + " tok");
+      if (c.budgetStopped) bits.push("หยุดก่อนจบงาน");
+      if (c.usage || c.tok) bits.push("⛁ " + formatUsage(c));
       if (c.errs) bits.push("⚠" + c.errs);
       if (bits.length) out += "_(" + bits.join(" · ") + ")_\n\n";
     }
-    else if (e.type === "answer") out += "## 🤖 Agent\n\n" + e.text + "\n\n";
+    else if (e.type === "answer") out += "## Vyn Agent\n\n" + e.text + "\n\n";
     else if (e.type === "error") out += "> ❌ " + e.text + "\n\n";
   }
   const fname = (s.title || "chat").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 40) + ".md";

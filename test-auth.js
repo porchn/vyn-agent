@@ -1,30 +1,24 @@
 /**
  * test-auth.js — ทดสอบ v16: ระบบสมาชิก (auth) + workspace/tree/worktree routes
- * รัน server.js จริงบน port 8787 (ต้องไม่มี dev server ตัวอื่นก่อนรัน)
+ * ใช้พอร์ตชั่วคราวแยกจากเซิร์ฟเวอร์ของผู้ใช้
  * ชุด A (auth จริง): 401 unauth / setup owner / setup ซ้ำ 403 / pw ผิด 401 / pw ถูกใช้งานได้ /
  *                    /api/users admin-only + ไม่เตือน hash / เพิ่มสมาชิก / logout แล้วโดน 401
  * ชุด B (AGENT_NO_AUTH=1): open อ่าน /api/checkpoints / tree ราก repo / worktree สร้าง+รายการ+ลบ
- * ข้อควรระวัง: worktree สร้างเป็นโฟลเดอร์น้องระดับ **นอก** repo (D:\Github\wt-test-x) — ลบทิ้งใน test
+ * สร้าง Git repo และ worktree ภายในโฟลเดอร์ชั่วคราวของชุดทดสอบเท่านั้น
  */
-process.env.OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || "sk-auth-test-placeholder";
-const os = require("node:os"), path = require("node:path"), fs = require("node:fs");
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "auth-test-"));
-process.env.AGENT_USERS_FILE = path.join(tmp, "users.json");
-process.env.AGENT_WORKSPACES_FILE = path.join(tmp, "workspaces.json");
-process.env.AGENT_EVENTS_FILE = path.join(tmp, "events.jsonl");
-process.env.AGENT_PLAYBOOK_FILE = path.join(tmp, "playbook.json");
-process.env.AGENT_EVALS_FILE = path.join(tmp, "evals.json");
+const { project, initGitFixture } = require("./tests/test-env.js");
+const fs = require("node:fs");
+initGitFixture(project, {
+  "server.js": "// fixture\n",
+  "ui.html": "<!doctype html>\n",
+  "AGENTS.md": "# AGENTS.md\n",
+});
 process.env.AGENT_NO_EVALS = "1";
 process.env.AGENT_NO_CHECKPOINTS = "1";
 
 const results = [];
 const check = (name, ok, detail) => { results.push({ name, ok: !!ok }); console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${detail ? " — " + detail : ""}`); };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-process.env.PORT = "8787";
-require("./server.js");
-
-const BASE = "http://localhost:8787";
+let BASE;
 const j = async (u, o = {}) => {
   const r = await fetch(BASE + u, o);
   let b = null;
@@ -33,7 +27,7 @@ const j = async (u, o = {}) => {
 };
 
 (async () => {
-  await sleep(1500); // server boot (keyReady + listen)
+  BASE = await require("./tests/test-env.js").startTestServer();
 
   // ---- ชุด A: auth จริง ----
   let r = await j("/api/checkpoints");
@@ -43,7 +37,9 @@ const j = async (u, o = {}) => {
   r = await j("/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "owner", password: "secret-1" }) });
   check("A3 setup → 200 owner admin", r.s === 200 && r.b.user && r.b.user.role === "admin", JSON.stringify(r.b));
   const ownerCookie = (r.h.get("set-cookie") || "").split(";")[0];
-  check("A3a cookie HttpOnly + agent_ses มาจริง", /agent_ses=/.test(ownerCookie), ownerCookie.slice(0, 20) + "…");
+  check("A3a cookie HttpOnly + agent_ses มาจริง", /agent_ses=/.test(ownerCookie) && /HttpOnly/i.test(r.h.get("set-cookie")));
+  const sessions = JSON.parse(fs.readFileSync(process.env.AGENT_SESSIONS_FILE, "utf8"));
+  check("A3b session อยู่ในพื้นที่ทดสอบ", sessions[ownerCookie.split("=")[1]]?.user.name === "owner");
   r = await j("/api/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "x", password: "y" }) });
   check("A4 setup ซ้ำ → 403", r.s === 403, "got " + r.s);
   r = await j("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "owner", password: "WRONG" }) });
@@ -69,6 +65,7 @@ const j = async (u, o = {}) => {
   check("B1 AGENT_NO_AUTH=1 เข้า /api/* ได้", r.s === 200, "got " + r.s);
   r = await j("/api/workspaces");
   check("B2 workspace seed = ws-root", r.s === 200 && r.b.workspaces[0].id === "ws-root", JSON.stringify(r.b.workspaces && r.b.workspaces[0]));
+  if (r.b.workspaces?.[0]?.dir !== project) throw new Error("Refusing to operate on a non-test workspace");
   r = await j("/api/tree?ws=ws-root");
   check("B3 /api/tree ราก repo → เห็นไฟล์โค้ดจริง", r.s === 200 && r.b.items.some((i) => i.n === "server.js") && r.b.items.some((i) => i.n === "ui.html"),
     "items=" + (r.b.items ? r.b.items.length : r.b.error));
@@ -77,7 +74,7 @@ const j = async (u, o = {}) => {
   r = await j("/api/file?ws=ws-root&path=AGENTS.md");
   check("B5 /api/file อ่าน AGENTS.md ได้", r.s === 200 && (r.b.content || "").includes("AGENTS.md"), "bytes=" + (r.b.bytes || "-"));
 
-  // worktree: repo จริงพร้อม commit แล้ว → สร้าง/ลบ path แยกนอก repo
+  // ทดสอบ worktree ใน Git fixture ที่แยกจาก repo ของผู้ใช้
   r = await j("/api/worktrees?ws=ws-root");
   const beforeList = r.s === 200 ? r.b.worktrees : null;
   check("B6 /api/worktrees เปิดดูได้ (repo เป็น git)", r.s === 200 && Array.isArray(beforeList) && beforeList.length >= 1, "n=" + (beforeList && beforeList.length));
@@ -99,9 +96,6 @@ const j = async (u, o = {}) => {
     r = await j("/api/worktrees?ws=ws-root");
     check("B13 list กลับไปเท่าเดิม", r.b.worktrees.length === beforeList.length, "n=" + r.b.worktrees.length);
   }
-  // cleanup: ถ้า create สำเร็จแต่ remove fail — เก็บกวาดกันเศษ
-  try { fs.rmSync(path.join(path.dirname(process.cwd() || ""), "wt-test-x1"), { recursive: true, force: true }); } catch {}
-  try { fs.rmSync(path.resolve(__dirname, "..", "wt-test-x1"), { recursive: true, force: true }); } catch {}
 
   const failed = results.filter((x) => !x.ok);
   console.log(`\nผ่าน ${results.length - failed.length}/${results.length}`);

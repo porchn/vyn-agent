@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Thai Agentic — Compounding AI agent (Rust + Tauri desktop app)",
+  "description": "Vyn Agent — Compounding AI agent (Rust + Tauri desktop app)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
