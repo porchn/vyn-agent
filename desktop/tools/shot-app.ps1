@@ -1,7 +1,7 @@
 # จับภาพหน้าต่างแอป Tauri เป็น PNG (สำหรับตรวจงานด้วยตา)
 # ใช้: powershell -NoProfile -ExecutionPolicy Bypass -File tools\shot-app.ps1 [-Exe <path>] [-Out <png>] [-Wait 8] [-Click "x,y;x,y"]
 param(
-  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\thai-agentic.exe",
+  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\vyn-agent.exe",
   [string]$Out = "D:\Github\thai-agentic\desktop\tools\shot-app.png",
   [int]$Wait = 8,
   [string]$Click = "",

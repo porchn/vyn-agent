@@ -26,7 +26,7 @@ const DATA = ROOT; // data dir = cwd ของแอป
 const WORKSPACE = path.join(DATA, "general"); // ws-default = <data_dir>/general
 const NOTE = path.join(WORKSPACE, "note.txt");
 const MARKER = "R14-NOTE-OK";
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = ROOT + "\\desktop\\tools\\";

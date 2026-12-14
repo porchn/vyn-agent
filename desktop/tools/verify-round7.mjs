@@ -18,7 +18,7 @@ for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--port") port = Number(argv[i + 1]);
 }
 
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = "D:\\Github\\thai-agentic\\desktop\\tools\\";

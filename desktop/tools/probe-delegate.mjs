@@ -23,7 +23,7 @@ for (let i = 0; i < argv.length; i++) {
 const ROOT = "D:\\Github\\thai-agentic";
 const FIXTURE_SRC = path.join(ROOT, "desktop", "tools", "fixtures", "delegate-demo");
 const FIXTURE_DIR = path.join(os.tmpdir(), `thai-agentic-r15-probe-${process.pid}`);
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

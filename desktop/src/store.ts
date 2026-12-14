@@ -1259,7 +1259,7 @@ class Store {
           else activeSubagents.delete(sessionId);
           this.apply({ activeSubagents });
         }
-        this.tallyLog(sessionId, line);
+        this.tallyLog(sessionId, line, !!task);
         break;
       }
       case "answer-delta": {
@@ -1365,7 +1365,7 @@ class Store {
   }
 
   /** นับ activity chips จากบรรทัด log (ตรรกะเดียวกับ UI เวอร์ชัน JS) — แยกต่อแชท */
-  private tallyLog(sessionId: string, line: string) {
+  private tallyLog(sessionId: string, line: string, isTask = false) {
     let activity = this.activityBySession.get(sessionId);
     if (!activity) {
       const model = this.state.settings.model || "";
@@ -1386,6 +1386,7 @@ class Store {
     }
     const counts = activity.counts;
     const logs = activity.logs;
+    if (isTask) counts.taskEvents = [...(counts.taskEvents ?? []), line];
     const progress = /^◈ (goal|phase|check) (.+)$/.exec(line);
     if (progress) {
       const [, key, value] = progress;

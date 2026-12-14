@@ -5,7 +5,7 @@
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-auth.ps1
 # NOTE: keep this file ASCII-only - PowerShell 5.1 reads .ps1 as ANSI without BOM.
 param(
-  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\thai-agentic.exe",
+  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\vyn-agent.exe",
   [string]$OutDir = "D:\Github\thai-agentic\desktop\tools",
   [int]$Wait = 8,
   [int]$AnswerWait = 90,

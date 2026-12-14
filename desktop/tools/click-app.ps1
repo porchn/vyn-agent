@@ -2,7 +2,7 @@
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\click-app.ps1 -Button "X" -Out shot.png
 # NOTE: keep this file ASCII-only - PowerShell 5.1 reads .ps1 as ANSI without BOM.
 param(
-  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\thai-agentic.exe",
+  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\vyn-agent.exe",
   [string]$Button = "",
   [string]$ButtonHex = "",
   [string]$Out = "D:\Github\thai-agentic\desktop\tools\shot-app.png",

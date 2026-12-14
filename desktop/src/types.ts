@@ -123,6 +123,7 @@ export interface ActivityCounts {
   phase?: string;
   check?: string;
   reviewed?: boolean;
+  taskEvents?: string[];
   tokens: number;
   usage?: { main: number; sub: number; total: number };
   budgetStopped?: boolean;

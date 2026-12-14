@@ -18,7 +18,7 @@ import { join } from "node:path";
 const argv = process.argv.slice(2);
 let port = 9333;
 let outDir = "D:\\Github\\thai-agentic\\desktop\\tools";
-let exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+let exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 let answerWait = 120;
 
 for (let i = 0; i < argv.length; i++) {

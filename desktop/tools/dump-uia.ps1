@@ -2,7 +2,7 @@
 # Names are written to a UTF-8 file so Thai labels survive PowerShell 5.1 ANSI console output.
 # NOTE: keep this file ASCII-only - PowerShell 5.1 reads .ps1 as ANSI without BOM.
 param(
-  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\thai-agentic.exe",
+  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\vyn-agent.exe",
   [int]$Wait = 9
 )
 

@@ -23,7 +23,7 @@ for (let i = 0; i < argv.length; i++) {
 
 const ROOT = "D:\\Github\\thai-agentic";
 const DATA = ROOT; // data dir = cwd ของแอป (มี agent_users.json → ใช้โฟลเดอร์นี้)
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = ROOT + "\\desktop\\tools\\";

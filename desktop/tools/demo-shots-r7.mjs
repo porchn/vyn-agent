@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 
 const port = 9351;
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = "D:\\Github\\thai-agentic\\desktop\\tools\\";

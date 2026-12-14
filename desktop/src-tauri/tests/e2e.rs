@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
-use thai_agentic_lib::agent::{self, Agent, AgentEvent, EventSink, RunOptions};
-use thai_agentic_lib::config::Config;
-use thai_agentic_lib::state::Store;
+use vyn_agent_lib::agent::{self, Agent, AgentEvent, EventSink, RunOptions};
+use vyn_agent_lib::config::Config;
+use vyn_agent_lib::state::Store;
 
 /// หาคีย์ — env ก่อน แล้วค่อยไฟล์ .openrouter_key ที่รากโปรเจกต์ (อ่านอย่างเดียว)
 fn find_api_key() -> Option<String> {
@@ -145,13 +145,13 @@ fn resolves_key_from_project_dir() {
     }
 
     // 1) ค้นจากโฟลเดอร์โปรเจกต์ได้ (วิธีเดียวกับ JS)
-    let (key, path) = thai_agentic_lib::config::find_key_in_dirs(&[proj.clone()])
+    let (key, path) = vyn_agent_lib::config::find_key_in_dirs(&[proj.clone()])
         .expect("ต้องเจอไฟล์ .openrouter_key ในโฟลเดอร์โปรเจกต์");
     assert_eq!(path.file_name(), Some(".openrouter_key".as_ref()));
     assert!(key.starts_with("sk-or-v1-"), "key ผิดรูปแบบ: {key}");
 
     // 2) resolve_key ต้องได้ key ที่ใช้ยิงได้จริง
-    let info = thai_agentic_lib::config::resolve_key(None, &[proj]);
+    let info = vyn_agent_lib::config::resolve_key(None, &[proj]);
     assert!(info.key.is_some(), "resolve_key ต้องได้ key");
 }
 
@@ -171,7 +171,7 @@ async fn e2e_desktop_key_flow() {
     }
 
     // ---- เหมือน commands.rs: resolve_key(None, [workspace dirs]) ----
-    let info = thai_agentic_lib::config::resolve_key(None, &[proj.clone()]);
+    let info = vyn_agent_lib::config::resolve_key(None, &[proj.clone()]);
     let key = info.key.expect("ต้องหา key เจอ");
     println!("key source: {:?}", info.source);
     assert!(key.starts_with("sk-or-v1-"), "key ผิดรูปแบบ");

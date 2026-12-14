@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 
 const port = 9347;
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function cdpTarget() {

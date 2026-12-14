@@ -20,7 +20,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (argv[i] === "--candidate") candidate = argv[++i];
 }
 
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

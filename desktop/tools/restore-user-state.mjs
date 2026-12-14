@@ -15,7 +15,7 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 const ROOT = "D:\\Github\\thai-agentic";
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!existsSync(exe)) throw new Error("app not installed");
 

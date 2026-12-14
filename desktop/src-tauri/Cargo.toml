@@ -1,5 +1,5 @@
 [package]
-name = "thai-agentic"
+name = "vyn-agent"
 version = "0.1.0"
 description = "Vyn Agent — desktop AI assistant"
 authors = ["porchn chin"]
@@ -8,7 +8,7 @@ rust-version = "1.77"
 
 # lib แยกจาก bin เพื่อให้เขียน unit test ได้ (cargo test ใช้ lib crate)
 [lib]
-name = "thai_agentic_lib"
+name = "vyn_agent_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]

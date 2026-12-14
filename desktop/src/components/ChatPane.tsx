@@ -68,6 +68,33 @@ function RunningTimer({ since }: { since: number }) {
   return <span className="mono-dim">{sec}s</span>;
 }
 
+const taskLabels: Record<string, string> = {
+  "pending": "รอเริ่ม",
+  "running": "กำลังทำงาน",
+  "verifying": "ส่งให้ตรวจ",
+  "passed": "ผ่านการตรวจ",
+  "failed": "ไม่ผ่าน",
+  "escalated": "ส่งต่อให้ Main Agent",
+  "reverting": "กำลังย้อนกลับ",
+  "reverted": "ย้อนกลับแล้ว"
+};
+function taskHistory(lines: string[]) {
+  const tasks = new Map<string, string[]>();
+  for (const line of lines) {
+    const match = /^🧩 task (.+) · (running|pending|verifying|passed|failed|escalated|reverting|reverted)$/.exec(line);
+    if (!match) continue;
+    const [, id, state] = match;
+    const states = tasks.get(id) || [];
+    if (states[states.length - 1] !== state) states.push(state);
+    tasks.set(id, states);
+  }
+  return Array.from(tasks, ([id, states]) => {
+    const last = states[states.length - 1];
+    const complete = ["passed", "failed", "escalated", "reverted"].includes(last);
+    return { id, complete, passed: last === "passed", path: states.map(s => s === "running" ? "เริ่มทำงาน" : taskLabels[s]).join(" → ") };
+  });
+}
+
 const STATUS_TEXT: Record<RunStatus, string> = {
   running: "กำลังทำงาน…",
   queued: "รอคิว…",
@@ -87,14 +114,22 @@ function StatusLine({
   const c = activity?.counts;
   const budgetStopped = c?.budgetStopped;
   const running = status === "running";
+  const tasks = taskHistory(c?.taskEvents ?? activity?.logs ?? []);
+  const passed = tasks.filter(t => t.passed).length;
   const label = budgetStopped ? "หยุดก่อนจบงาน" : running ? c?.phase || STATUS_TEXT.running
-    : c?.check?.startsWith("ยัง") ? "ตรวจได้บางส่วน" : STATUS_TEXT[status];
+    : c?.check?.startsWith("ยัง") || tasks.some(t => !t.complete) ? "ตรวจได้บางส่วน" : STATUS_TEXT[status];
   return (<>
-    {activity && c && (c.goal || c.check || activity.runs.length > 0) &&
+    {activity && c && (tasks.length > 0 || c.goal || c.check || activity.runs.length > 0) &&
       <div className="work-note">
         {c.goal && <div><b>เป้าหมาย</b> {c.goal}</div>}
         {c.reviewed && <div>ขอให้ตรวจซ้ำหลังแก้ไฟล์</div>}
         {c.check && <div className={c.check.startsWith("ยัง") ? "gap" : ""}>{c.check}</div>}
+        {tasks.length > 0 && <details className="task-history">
+          <summary>Subagent · {tasks.length} งาน · ผ่าน {passed}</summary>
+          {tasks.map(t => <div key={t.id}><b>{t.id}</b> · {t.path}
+            {!running && !t.complete && <span className="gap"> → จบรอบโดยไม่มีผลยืนยัน</span>}
+          </div>)}
+        </details>}
         {activity.runs.length > 0 && <details>
           <summary>หลักฐานการรัน · {activity.runs.length} คำสั่ง</summary>
           {activity.runs.map((r, i) => <pre key={i} className={r.code ? "gap" : ""}>

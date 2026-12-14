@@ -819,6 +819,32 @@ const lineClass = (t) => /\^?Error|✗/i.test(t) ? "err" : /Model requests|→/.
 /* นับการใช้งาน agent จากบรรทัด log: ขั้นตอน / tool / sub-agent / error / token */
 const TOOL_ICONS = { web_search: "🔍", web_fetch: "🌐", research_subagent: "👥", get_datetime: "⏰", calculator: "🧮", js_eval: "💻", file_read: "📖", file_write: "📝", memory_save: "🧠", memory_recall: "💾", run_command: "🔧", file_edit: "✏️", file_grep: "🔎", tool_create: "🛠" };
 const TOOL_LABELS = { web_search: "search", web_fetch: "fetch", research_subagent: "agents", get_datetime: "time", calculator: "calc", js_eval: "js", file_read: "read", file_write: "write", memory_save: "mem", memory_recall: "recall", run_command: "cmd", file_edit: "edit", file_grep: "grep", tool_create: "create" };
+const taskLabels = {
+  "pending": "รอเริ่ม",
+  "running": "กำลังทำงาน",
+  "verifying": "ส่งให้ตรวจ",
+  "passed": "ผ่านการตรวจ",
+  "failed": "ไม่ผ่าน",
+  "escalated": "ส่งต่อให้ Main Agent",
+  "reverting": "กำลังย้อนกลับ",
+  "reverted": "ย้อนกลับแล้ว"
+};
+function taskHistory(lines) {
+  const tasks = new Map();
+  for (const line of lines) {
+    const match = /^🧩 task (.+) · (running|pending|verifying|passed|failed|escalated|reverting|reverted)$/.exec(line);
+    if (!match) continue;
+    const [, id, state] = match;
+    const states = tasks.get(id) || [];
+    if (states[states.length - 1] !== state) states.push(state);
+    tasks.set(id, states);
+  }
+  return Array.from(tasks, ([id, states]) => {
+    const last = states[states.length - 1];
+    const complete = ["passed", "failed", "escalated", "reverted"].includes(last);
+    return { id, complete, passed: last === "passed", path: states.map(s => s === "running" ? "เริ่มทำงาน" : taskLabels[s]).join(" → ") };
+  });
+}
 const tallyLine = (e, t) => {
   if (!e.counts) e.counts = {};
   const c = e.counts;
@@ -894,7 +920,8 @@ function entryNode(e) {
     const runsHtml = e.runs && e.runs.length
       ? '<button class="run-link">🧪 ดูผลการรัน ' + e.runs.length + ' คำสั่ง</button>' : "";
     d.innerHTML = '<div class="chips">' + parts.join('<span style="opacity:.4">·</span>') + '</div>' + runsHtml;
-    if (c.goal || c.check || e.runs?.length) {
+    const tasks = taskHistory(c.taskEvents || e.lines || []);
+    if (tasks.length || c.goal || c.check || e.runs?.length) {
       const note = document.createElement("div");
       note.className = "work-note";
       if (c.goal) note.innerHTML = "<div><b>เป้าหมาย</b> " + esc(c.goal) + "</div>";
@@ -904,6 +931,22 @@ function entryNode(e) {
         if (c.check.startsWith("ยัง")) check.className = "gap";
         check.textContent = c.check;
         note.append(check);
+      }
+      if (tasks.length) {
+        const history = document.createElement("details");
+        history.className = "task-history";
+        const title = document.createElement("summary");
+        title.textContent = "Subagent · " + tasks.length + " งาน · ผ่าน " + tasks.filter(t => t.passed).length;
+        history.append(title);
+        for (const task of tasks) {
+          const row = document.createElement("div");
+          const name = document.createElement("b");
+          name.textContent = task.id;
+          row.append(name, " · " + task.path);
+          if ((e.done || !running) && !task.complete) row.append(" → จบรอบโดยไม่มีผลยืนยัน");
+          history.append(row);
+        }
+        note.append(history);
       }
       if (e.runs?.length) {
         const evidence = document.createElement("details");
@@ -1003,7 +1046,9 @@ function appendEntry(e) { const s = active(); if (!s) return; if (chat.querySele
 function updateEntry(e) {
   const node = entryNode(e);
   const target = [...chat.children].find((c) => c._eid === e.n);
-  if (target?.querySelector(".work-note details[open]")) node.querySelector(".work-note details")?.setAttribute("open", "");
+  for (const selector of [".task-history", "details:not(.task-history)"]) {
+    if (target?.querySelector(".work-note " + selector + "[open]")) node.querySelector(".work-note " + selector)?.setAttribute("open", "");
+  }
   if (target) chat.replaceChild(node, target); else { chat.appendChild(node); }
   node._eid = e.n; chat.scrollTop = 1e9;
 }
@@ -1975,6 +2020,7 @@ async function run(ov = {}) {
         if (type === "log" && data) {
           const taskStatus = /^🧩 task (.+) · (running|pending|verifying|passed|failed|escalated|reverting|reverted)$/.exec(data);
           if (taskStatus) {
+            (actE.counts.taskEvents ||= []).push(data);
             if (taskStatus[2] === "running") activeSubagents.add(taskStatus[1]);
             else activeSubagents.delete(taskStatus[1]);
             const count = activeSubagents.size;

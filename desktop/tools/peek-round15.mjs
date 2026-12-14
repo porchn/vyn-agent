@@ -19,7 +19,7 @@ let list = await targetList();
 let child = null;
 if (!list || !list.find((t) => t.type === "page" && /tauri\.localhost/.test(t.url))) {
   const { spawn } = await import("node:child_process");
-  const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+  const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
   child = spawn(exe, [], {
     cwd: ROOT,
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },

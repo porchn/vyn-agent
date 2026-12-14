@@ -2,7 +2,7 @@
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools\probe-focus.ps1
 # NOTE: keep this file ASCII-only - PowerShell 5.1 reads .ps1 as ANSI without BOM.
 param(
-  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\thai-agentic.exe",
+  [string]$Exe = "D:\Github\thai-agentic\desktop\src-tauri\target\release\vyn-agent.exe",
   [int]$Wait = 9
 )
 

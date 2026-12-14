@@ -14,7 +14,7 @@ const argv = process.argv.slice(2);
 let port = 9344;
 for (let i = 0; i < argv.length; i++) if (argv[i] === "--port") port = Number(argv[++i]);
 
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PROBE = "__r6_probe_folder";

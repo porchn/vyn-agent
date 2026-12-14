@@ -43,7 +43,7 @@ const PROJ_B = path.join(os.tmpdir(), "thai-agentic-r13-projB");
 const MARKER_B_RULE = "R13-PROJB-RULE-CCC";
 const MARKER_B_SCOPE = "R13-PROJB-SCOPE-EEE";
 const MARKER_B_FILE = "R13-PROJB-FILE-DDD";
-const exe = process.env.LOCALAPPDATA + "\\Thai Agentic\\thai-agentic.exe";
+const exe = process.env.LOCALAPPDATA + "\\Vyn Agent\\vyn-agent.exe";
 if (!existsSync(exe)) throw new Error("app not installed: " + exe);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = ROOT + "\\desktop\\tools\\";

@@ -4,7 +4,7 @@
 param(
   # NOTE: Windows Smart App Control blocks the freshly built exe in target\release
   # (no reputation yet) — run the installed copy instead.
-  [string]$Exe = "$env:LOCALAPPDATA\Vyn Agent\thai-agentic.exe",
+  [string]$Exe = "$env:LOCALAPPDATA\Vyn Agent\vyn-agent.exe",
   [string]$OutDir = "D:\Github\thai-agentic\desktop\tools",
   [int]$Wait = 9,
   [int]$AnswerWait = 110
