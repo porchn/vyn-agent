@@ -243,7 +243,7 @@ class Store {
       localStorage.setItem(LS_SETTINGS, JSON.stringify(this.state.settings));
       localStorage.setItem(
         LS_SESSIONS,
-        JSON.stringify(this.state.sessions.slice(0, 30))
+        JSON.stringify(this.state.sessions.filter(s => s.entries?.length))
       );
       if (this.state.sid) localStorage.setItem(LS_SID, this.state.sid);
       else localStorage.removeItem(LS_SID);
@@ -273,9 +273,17 @@ class Store {
       if (sraw) {
         const list = JSON.parse(sraw);
         if (Array.isArray(list) && list.length) {
-          this.state.sessions = list;
-          this.state.currentSessionId = list[0].id;
-          this.state.entries = list[0].entries;
+          const saved: ChatSession[] = list.filter(s=>s.entries?.length);
+          for (const session of saved) {
+            const last = [...session.entries].reverse().find(e=>e.kind==="user");
+            if (last) session.ts = last.ts;
+          }
+          saved.sort((a,b)=>b.ts-a.ts);
+          if (saved.length) {
+            this.state.sessions = saved;
+            this.state.currentSessionId = saved[0].id;
+            this.state.entries = saved[0].entries;
+          }
         }
       }
     } catch {
@@ -296,7 +304,7 @@ class Store {
     // เดิม Promise.all ทำให้เน็ตล่มแล้วทั้งแอปค้างที่ "ยังไม่ได้เลือกโปรเจกต์"
     try {
       const workspaces = await api.getWorkspaces().catch(() => [] as Workspace[]);
-      const ws = this.state.settings.workspaceId;
+      const ws = this.state.sessions.find(s=>s.id===this.state.currentSessionId)?.workspaceId;
       this.set({
         workspaces,
         loaded: true,
@@ -305,7 +313,7 @@ class Store {
           workspaceId:
             ws && workspaces.some((w) => w.id === ws)
               ? ws
-              : workspaces[0]?.id ?? null,
+              : null,
         },
       });
     } catch (e) {
@@ -348,19 +356,33 @@ class Store {
     this.set({ settings });
   }
 
-  async addWorkspace(dir: string) {
-    const workspace = await api.addWorkspace(dir);
-    const workspaces = await api.getWorkspaces();
-    this.set({ workspaces });
-    // เพิ่มโปรเจกต์ใหม่ → เริ่มแชทใหม่ในโปรเจกต์นั้นทันที (แชทผูกติดแน่แล้ว)
-    this.startChatInWorkspace(workspace.id);
+  async addWorkspace(dir: string, name?: string, separate = false) {
+    const id = this.state.currentSessionId;
+    const workspace = name ? await api.createProject(dir,name) : await api.addWorkspace(dir);
+    this.set({ workspaces: [...this.state.workspaces,workspace] });
+    if (this.state.currentSessionId !== id) return;
+    if (separate) this.startChatInWorkspace(workspace.id);
+    else this.chooseWorkspace(workspace.id, this.state.dialog==="resumeOpen" || this.state.dialog==="resumeCreate");
   }
 
-  // ---- Project view (เทียบ ui.html) ----
+  chooseWorkspace(workspaceId: string, resume = false) {
+    const id = this.state.currentSessionId;
+    if (this.statusOf(id) || (this.state.entries.length && this.currentWorkspace())) return;
+    if (workspaceId !== DEFAULT_WS_ID && !this.state.workspaces.some(w=>w.id===workspaceId)) return;
+    const last = [...this.state.entries].reverse().find(e=>e.kind==="user");
+    this.set({
+      sessions:this.state.sessions.map(s=>s.id===id ? {...s,workspaceId}:s),
+      settings:{...this.state.settings,workspaceId}, dialog:null, view:"chat",
+      tree:[], editorTabs:[],activeTab:RUNS_TAB
+    });
+    if (resume && last && workspaceId!==DEFAULT_WS_ID) void this.resend(last.id);
+  }
+
+  // ---- Project view ----
 
   /**
    * โปรเจกต์ของแชทที่ระบุ — แชทผูกกับโปรเจกต์ได้ **โปรเจกต์เดียว** และเปลี่ยนไม่ได้
-   * ถ้าไม่ผูก (หรือโปรเจกต์ถูกลบ) → ใช้โฟลเดอร์เริ่มต้น (แชททั่วไป)
+   * ถ้าไม่ผูก (หรือโปรเจกต์ถูกลบ) → แชตทั่วไปที่ไม่มีสิทธิ์เข้าถึงไฟล์
    */
   sessionWorkspaceId(sessionId: string): string {
     const s = this.state.sessions.find((x) => x.id === sessionId);
@@ -375,8 +397,6 @@ class Store {
     const id = this.sessionWorkspaceId(this.state.currentSessionId);
     return (
       this.state.workspaces.find((w) => w.id === id) ??
-      this.state.workspaces.find((w) => w.id === DEFAULT_WS_ID) ??
-      this.state.workspaces[0] ??
       null
     );
   }
@@ -695,9 +715,10 @@ class Store {
 
   /** เริ่มแชทใหม่ผูกกับโปรเจกต์ที่เลือก */
   startChatInWorkspace(workspaceId: string) {
+    if (this.hasUnsavedChanges() && !confirm("ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?")) return;
     const s = this.newSession(workspaceId);
     this.set({
-      sessions: [s, ...this.state.sessions].slice(0, 30),
+      sessions: [s, ...this.state.sessions.filter(x=>x.entries?.length)],
       currentSessionId: s.id,
       entries: [],
       plan: null,
@@ -814,7 +835,7 @@ class Store {
    */
   private newSession(workspaceId?: string | null): ChatSession {
     const id =
-      workspaceId === undefined ? this.state.settings.workspaceId : workspaceId;
+      workspaceId ?? DEFAULT_WS_ID;
     return {
       id: uid("s"),
       title: "แชทใหม่",
@@ -825,16 +846,7 @@ class Store {
   }
 
   newChat() {
-    const s = this.newSession();
-    this.set({
-      sessions: [s, ...this.state.sessions].slice(0, 30),
-      currentSessionId: s.id,
-      entries: [],
-      plan: null,
-      running: false,
-      settings: { ...this.state.settings, workspaceId: s.workspaceId },
-    });
-    void this.loadTree();
+    this.startChatInWorkspace(DEFAULT_WS_ID);
   }
 
   selectSession(id: string) {
@@ -843,8 +855,11 @@ class Store {
     const targetWs = this.sessionWorkspaceId(id);
     const curWs = this.sessionWorkspaceId(this.state.currentSessionId);
     const wsChanged = targetWs !== curWs;
+    if (wsChanged && this.hasUnsavedChanges() && !confirm("ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?")) return;
     this.set({
       currentSessionId: id,
+      dialog: null,
+      view: targetWs===DEFAULT_WS_ID ? "chat" : this.state.view,
       entries: s.entries ?? [],
       running: this.statusOf(id) === "running",
       plan: this.planBySession.get(id) ?? null,
@@ -859,6 +874,7 @@ class Store {
 
   deleteSession(id: string) {
     if (this.statusOf(id)) return;
+    if (id === this.state.currentSessionId && this.hasUnsavedChanges() && !confirm("ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?")) return;
     const sessions = this.state.sessions.filter((s) => s.id !== id);
     const list = sessions.length ? sessions : [this.newSession()];
     // ล้างสถานะของแชทที่ลบออกด้วย (ไม่ให้ event ค้างวิ่งเข้าแชทที่ไม่มีแล้ว)
@@ -870,12 +886,12 @@ class Store {
     this.planBySession.delete(id);
     this.setRunning(id, false);
     this.setQueued(id, false);
-    this.set({
-      sessions: list,
-      currentSessionId: list[0].id,
-      entries: list[0].entries ?? [],
-      running: this.statusOf(list[0].id) === "running",
-    });
+    const active = this.state.currentSessionId === id;
+    this.set({sessions:list});
+    if (active) {
+      this.set({view:"chat",tree:[],editorTabs:[],activeTab:RUNS_TAB});
+      this.selectSession(list[0].id);
+    }
   }
 
   renameSession(id: string, title: string) {
@@ -971,7 +987,7 @@ class Store {
    */
   private pushEntry(sessionId: string, entry: ChatEntry) {
     const sessions = this.state.sessions.map((s) =>
-      s.id === sessionId ? { ...s, entries: [...(s.entries ?? []), entry] } : s
+      s.id === sessionId ? { ...s, ts: entry.kind==="user" ? entry.ts : s.ts, entries: [...(s.entries ?? []), entry] } : s
     );
     const patch: Partial<StoreState> = { sessions };
     if (sessionId === this.state.currentSessionId) {
@@ -1068,10 +1084,11 @@ class Store {
     const userEntry: ChatEntry = {
       kind: "user",
       id: uid("e"),
-      ts: Date.now(),
+      ts: Math.max(Date.now(), (this.state.sessions[0]?.ts ?? 0) + 1),
       text: trimmed,
     };
     this.pushEntry(sessionId, userEntry);
+    this.set({sessions:[...this.state.sessions].sort((a,b)=>b.ts-a.ts)});
 
     // ไตเติลแชทจากงานแรก (ชื่อชั่วคราว — AI จะมาเปลี่ยนเป็นชื่อที่ตรงบริบทหลังได้คำตอบแรก)
     const cur = this.state.sessions.find((s) => s.id === sessionId);

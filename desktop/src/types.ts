@@ -175,9 +175,10 @@ export interface TreeNode extends TreeEntry {
 export type ViewMode = "chat" | "project";
 
 /** กล่องโต้ตอบที่เปิดได้ */
-export type DialogKind = "workspace" | "picker" | "account" | null;
+export type DialogKind = "settings" | "workspace" | "create" | "newProject" | "resumeOpen" | "resumeCreate" | "account" | null;
 
 export interface Settings {
+  motion: "off" | "subtle" | "dynamic";
   temp: number | null;
   mode: "research" | "code";
   model: string;
@@ -191,6 +192,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  motion: "subtle",
   temp: null,
   mode: "research",
   model: "",
@@ -201,7 +203,7 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 /**
- * id ของ "โฟลเดอร์เริ่มต้น" — ที่อยู่ของแชทที่ไม่ผูกกับโปรเจกต์ (แชททั่วไป)
+ * Legacy ID for general chat. It does not resolve to a directory.
  * ต้องตรงกับ `WS_DEFAULT_ID` ใน Rust (desktop/src-tauri/src/state.rs)
  */
 export const DEFAULT_WS_ID = "ws-default";

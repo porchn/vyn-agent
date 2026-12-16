@@ -1,65 +1,40 @@
-import { store, type StoreState } from "../store";
+import { useState } from "react";
+import { store, isAgentBusy, type StoreState } from "../store";
+import { DEFAULT_WS_ID } from "../types";
 import Icon from "./icons";
+import Popover from "./Popover";
 
-/**
- * กล่องเลือกโปรเจกต์ก่อนเริ่มแชทใหม่ (เทียบ projectPickerDialog ใน ui.html)
- * — เลือกโปรเจกต์ → แชทใหม่ผูกกับโปรเจกต์นั้น
- */
-export default function ProjectPicker({ state }: { state: StoreState }) {
-  if (state.dialog !== "picker") return null;
-
-  return (
-    <div className="modal-backdrop" onClick={() => store.closeDialog()}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h3>เริ่มแชทใหม่ในโปรเจกต์ไหน?</h3>
-          <button className="icon-btn" onClick={() => store.closeDialog()} aria-label="ปิด">
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-
-        <div className="modal-body">
-          <p className="muted">
-            แชทใหม่จะผูกกับโปรเจกต์ที่เลือก <b>ถาวร</b> — เปลี่ยนโปรเจกต์ของแชทหลังสร้างไม่ได้
-            (ข้อมูลการคุยผูกกับโปรเจกต์) · โฟลเดอร์ "ทั่วไป" = แชททั่วไป ไม่มีโปรเจกต์
-          </p>
-          <div className="picker-list">
-            {state.workspaces.length === 0 && (
-              <div className="empty-note">ยังไม่มีโฟลเดอร์โปรเจกต์</div>
-            )}
-            {state.workspaces.map((w) => (
-              <button
-                key={w.id}
-                className="picker-item"
-                onClick={() => store.startChatInWorkspace(w.id)}
-              >
-                <span className="txt">
-                  <b>{w.name}</b>
-                  <span>{w.dir}</span>
-                </span>
-                <span className="go">แชทใหม่ ›</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="modal-foot">
-          <button
-            className="ghost"
-            onClick={() => {
-              store.closeDialog();
-              store.openDialog("workspace");
-            }}
-          >
-            <Icon name="folderPlus" size={14} />
-            เพิ่มโฟลเดอร์โปรเจกต์
-          </button>
-          <span className="spacer" />
-          <button className="ghost" onClick={() => store.closeDialog()}>
-            ปิด
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+export default function ProjectPicker({state}:{state:StoreState}) {
+  const ws = store.currentWorkspace();
+  const fresh = !state.entries.length;
+  const [query,setQuery] = useState("");
+  const [resume,setResume] = useState(false);
+  if (ws && !fresh) return null;
+  if (state.running || state.queuedSessions.includes(state.currentSessionId)) return <small>แชตทั่วไป</small>;
+  const recent = new Map<string,number>();
+  for (const s of state.sessions) {
+    if (s.workspaceId && s.entries.length) recent.set(s.workspaceId, Math.max(recent.get(s.workspaceId)??0,s.ts));
+  }
+  const projects = state.workspaces.filter(w=>w.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a,b)=>(recent.get(b.id)??0)-(recent.get(a.id)??0));
+  const proceed = !fresh && resume && !isAgentBusy(state);
+  return <>
+    <Popover className="project-choice" label={ws?.name ?? "เลือกโปรเจกต์"}
+      button={<><Icon name="folder" size={16}/><span>{ws?.name ?? (fresh?"เลือกโปรเจกต์":"ย้ายเข้าโปรเจกต์")}</span><Icon name="chevronDown" size={12}/></>}>
+      <input type="search" className="ctl" placeholder="ค้นหาโปรเจกต์" aria-label="ค้นหาโปรเจกต์"
+        value={query} onChange={e=>setQuery(e.target.value)}/>
+      {fresh ? <button data-close onClick={()=>store.chooseWorkspace(DEFAULT_WS_ID)}>
+        <Icon name="chat" size={16}/>แชตทั่วไป<small>ไม่มีพื้นที่ทำงาน</small></button>
+        : <label><input type="checkbox" checked={proceed} disabled={isAgentBusy(state)}
+            onChange={e=>setResume(e.target.checked)}/> ย้ายแล้วทำคำสั่งล่าสุดต่อ</label>}
+      <button data-close onClick={()=>store.openDialog(proceed?"resumeCreate":"create")}>
+        <Icon name="folderPlus" size={16}/>สร้างโปรเจกต์ใหม่</button>
+      <button data-close onClick={()=>store.openDialog(proceed?"resumeOpen":"workspace")}>
+        <Icon name="folderOpen" size={16}/>เปิดโฟลเดอร์ที่มีอยู่</button>
+      {projects.length>0 && <small>โปรเจกต์ล่าสุด</small>}
+      {projects.map(w=><button data-close key={w.id} title={w.dir} onClick={()=>store.chooseWorkspace(w.id,proceed)}>
+        <Icon name="folder" size={15}/><span>{w.name}<small>{w.dir}</small></span></button>)}
+    </Popover>
+    {ws && <button className="icon-btn" aria-label="กลับเป็นแชตทั่วไป" onClick={()=>store.chooseWorkspace(DEFAULT_WS_ID)}><Icon name="close" size={13}/></button>}
+  </>;
 }

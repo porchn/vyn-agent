@@ -255,27 +255,15 @@ pub async fn ask(
         }
     }
 
-    // ---- เลือก workspace ----
-    // แชทผูกกับโปรเจกต์ของตัวเอง (เปลี่ยนไม่ได้) — ถ้าไม่ระบุ = โฟลเดอร์เริ่มต้น (แชททั่วไป)
+    let id = ws.as_deref().unwrap_or("").trim();
     let workspaces = ws_mod::all_workspaces(&state.store);
-    let ws_key = ws.as_deref().unwrap_or("").trim();
-    let ws_obj = if ws_key.is_empty() {
-        ws_mod::default_workspace(&state.store)
+    let ws_obj = if id.is_empty() || id == crate::state::WS_DEFAULT_ID {
+        None
     } else {
-        match ws_mod::find_ws(&workspaces, ws_key) {
-            Some(w) => w.clone(),
-            None => return Err("ไม่พบพื้นที่ทำงานนี้".into()),
-        }
+        Some(ws_mod::workspace_by_id(&workspaces, id).ok_or("ไม่พบโปรเจกต์")?)
     };
-
-    // ---- เลือก API key ----
-    // เหมือน server.js: สมาชิกที่ import key เอง → run ของเขาใช้ key นั้น
-    // ไม่มี session (โหมด local) → ใช้ key ของเครื่อง (ไฟล์ .openrouter_key หลายตำแหน่ง)
     let sid_ref = sid.as_deref().filter(|s| !s.trim().is_empty());
-    let ws_dir = PathBuf::from(&ws_obj.dir);
-    // ค้นไฟล์ .openrouter_key ในทุก workspace ที่ลงทะเบียน (ไม่ใช่แค่ที่เลือก)
-    let mut ws_dirs: Vec<PathBuf> = workspaces.iter().map(|w| PathBuf::from(&w.dir)).collect();
-    ws_dirs.push(ws_dir.clone());
+    let ws_dirs: Vec<_> = ws_obj.iter().map(|w| PathBuf::from(&w.dir)).collect();
     let (api_key, key_source) = pick_api_key(&state, sid_ref, &ws_dirs);
 
     // id ของ run — ถ้า UI ส่งมาให้ใช้ของ UI (ผูก event กลับแชทได้ทันที ไม่ต้องเดา)
@@ -306,8 +294,8 @@ pub async fn ask(
         plan_mode: plan_tl,
         spec_mode: spec_tl,
         approved_plan: approved,
-        ws: Some(ws_obj.id.clone()),
-        ws_name: Some(ws_obj.name.clone()),
+        ws: ws_obj.map(|w| w.id.clone()),
+        ws_name: ws_obj.map(|w| w.name.clone()),
         api_key,
         key_source,
         delegate: Some(use_delegate),
@@ -458,20 +446,21 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         Arc::new(move |ev: AgentEvent| emit_event(&a, ev, &rid))
     };
 
-    let trusted = true; // โหมด local: เจ้าของเครื่องคือ admin (auth เต็มจะมาเติมทีหลัง)
-                        // ⚠️ รอบ #13: ต้องใช้ all_workspaces (รวม ws-default) — เดิมใช้ registry เฉยๆ →
-                        //    ws-default ไม่มีใน registry → root กลายเป็น data dir ทั้งก้อน (agent เห็นไฟล์ทุกโปรเจค!)
     let workspaces = ws_mod::all_workspaces(&store);
-    let ws_dir = ws_mod::find_ws(&workspaces, run.ws.as_deref().unwrap_or(""))
+    let ws_dir = run
+        .ws
+        .as_deref()
+        .and_then(|id| ws_mod::workspace_by_id(&workspaces, id))
         .map(|w| PathBuf::from(&w.dir))
-        .unwrap_or_else(|| ws_mod::default_dir(&store));
+        .filter(|p| p.is_dir());
+    let trusted = ws_dir.is_some();
 
     // ---- key ของ run นี้ (รายแชท — ไม่เขียนทับ config กลาง) ----
     let use_key: Option<String> = match run.api_key.clone().filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k),
         None => {
             // ไม่มี key ติดมา → หาใหม่ (ครอบคลุมทุกตำแหน่งที่วางไฟล์ได้)
-            let dirs: Vec<PathBuf> = workspaces.iter().map(|w| PathBuf::from(&w.dir)).collect();
+            let dirs: Vec<PathBuf> = ws_dir.iter().cloned().collect();
             config::resolve_key(config.read().api_key.as_deref(), &dirs).key
         }
     };
@@ -483,14 +472,16 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         // ว่า skill ไหนตรงกับงาน (ตรง = โหลดเต็ม · ไม่ตรง = อยู่ในแคตตาล็อก)
         tools: None,
         max_steps: run.max_steps.unwrap_or(12),
-        budget: Arc::new(agent::budget::TokenBudget::new(run.token_budget.unwrap_or_default())),
+        budget: Arc::new(agent::budget::TokenBudget::new(
+            run.token_budget.unwrap_or_default(),
+        )),
         temp: run.temp.map(|t| t as f32),
         history: run.history,
         mode: run.mode,
         plan_mode: run.plan_mode,
         spec_mode: run.spec_mode,
         approved_plan: run.approved_plan,
-        root: Some(ws_dir.clone()),
+        root: ws_dir.clone(),
         ws_name: run.ws_name.clone(),
         trusted,
         signal: signal.clone(),
@@ -512,7 +503,31 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
 
     let result = if key_ready {
         emit_event(&app, AgentEvent::Log(run.key_source.clone()), &run_id);
-        agent::agent_loop(&agent, &run.task, opts).await
+        if run.ws.is_none() {
+            // General conversations never enter the tool dispatcher or load project memory.
+            let mut cfg = config.read().clone();
+            cfg.api_key = use_key;
+            if let Some(model) = run.model {
+                cfg.model = model;
+            }
+            let mut messages = vec![
+                json!({"role":"system","content":"You are Vyn Agent. Reply in the user's language. General chat has no file or shell access. Analyze provided content only. For requests requiring local work ask the user to select or create a project. Never claim actions were performed."}),
+            ];
+            for item in opts.history {
+                messages.push(json!({"role":item.role,"content":item.content}));
+            }
+            messages.push(json!({"role":"user","content":run.task}));
+            let body = json!({"model":cfg.model,"messages":messages,"temperature":opts.temp.unwrap_or(0.4)});
+            agent
+                .llm
+                .call(&cfg, &body, &signal, &mut |_: &str| {})
+                .await
+                .map(|m| m.content)
+        } else if ws_dir.is_none() {
+            Err(AppError::msg("ไม่พบโฟลเดอร์โปรเจกต์"))
+        } else {
+            agent::agent_loop(&agent, &run.task, opts).await
+        }
     } else {
         // ไม่มี key เลย → บอกวิธีแก้ (คู่แบบ FatalError ของ JS) แทน error ดิบ 401
         Err(AppError::msg(config::missing_key_hint(
@@ -525,11 +540,9 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
     let (next, next_signal) = release_chat_slot(&runs, &run.chat);
     match result {
         Ok(answer) => emit_event(&app, AgentEvent::Answer(answer), &run_id),
-        Err(_) if signal.load(Ordering::Relaxed) => emit_event(
-            &app,
-            AgentEvent::Answer("หยุดงานตามคำสั่งผู้ใช้".into()),
-            &run_id,
-        ),
+        Err(_) if signal.load(Ordering::Relaxed) => {
+            emit_event(&app, AgentEvent::Answer("หยุดงานตามคำสั่งผู้ใช้".into()), &run_id)
+        }
         Err(e) => emit_event(&app, AgentEvent::Error(err_msg(e)), &run_id),
     }
 
@@ -656,7 +669,9 @@ pub async fn get_models() -> Result<Vec<ModelInfo>, String> {
 // =====================================================================
 #[tauri::command]
 pub fn get_playbook(state: State<'_, AppState>, ws: Option<String>) -> Value {
-    let root = ws_root(&state.store, ws.as_deref());
+    let Ok(root) = ws_root(&state.store, ws.as_deref()) else {
+        return json!({});
+    };
     agent::playbook::playbook_summary_for(&state.store, &root)
 }
 
@@ -667,26 +682,26 @@ pub fn get_skills(state: State<'_, AppState>) -> Value {
 
 #[tauri::command]
 pub fn get_evals(state: State<'_, AppState>, ws: Option<String>) -> Value {
-    let root = ws_root(&state.store, ws.as_deref());
+    let Ok(root) = ws_root(&state.store, ws.as_deref()) else {
+        return json!({});
+    };
     agent::evals::eval_summary_for(&state.store, &root)
 }
 
-/// root dir ของ workspace (ไม่ระบุ = โฟลเดอร์เริ่มต้น `<data_dir>/general`)
+/// Require an exact, existing workspace.
 /// ⚠️ รอบ #13: ทุก state ต่อโปรเจค (AGENTS.md/memory/playbook/evals) ผูกกับ root นี้
-fn ws_root(store: &Store, ws: Option<&str>) -> PathBuf {
-    let key = ws.unwrap_or("").trim();
-    if key.is_empty() {
-        return ws_mod::default_dir(store);
-    }
-    let list = ws_mod::all_workspaces(store);
-    ws_mod::find_ws(&list, key)
+fn ws_root(store: &Store, ws: Option<&str>) -> Result<PathBuf, String> {
+    ws_mod::workspace_by_id(&ws_mod::all_workspaces(store), ws.unwrap_or(""))
         .map(|w| PathBuf::from(&w.dir))
-        .unwrap_or_else(|| ws_mod::default_dir(store))
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| "กรุณาเลือกโปรเจกต์".into())
 }
 
 #[tauri::command]
 pub fn get_agents_rules(state: State<'_, AppState>, ws: Option<String>) -> Value {
-    let root = ws_root(&state.store, ws.as_deref());
+    let Ok(root) = ws_root(&state.store, ws.as_deref()) else {
+        return json!({});
+    };
     // ย้ายกฎแบบ global (เดิม) เข้า scope ของโปรเจคนี้ (ครั้งเดียวทั้งระบบ)
     state.store.migrate_legacy_scope_state(&root);
     json!({
@@ -701,7 +716,7 @@ pub fn set_agents_rules(
     ws: Option<String>,
     content: String,
 ) -> Result<Value, String> {
-    let root = ws_root(&state.store, ws.as_deref());
+    let root = ws_root(&state.store, ws.as_deref())?;
     state.store.migrate_legacy_scope_state(&root);
     state
         .store
@@ -750,15 +765,125 @@ pub fn remove_workspace(state: State<'_, AppState>, id: String) -> Result<(), St
     ws_mod::remove_workspace(&state.store, &id).map_err(err_msg)
 }
 
-fn ws_root_dir(state: &AppState, ws: &str) -> Result<PathBuf, String> {
-    let id = ws.trim();
-    // โฟลเดอร์เริ่มต้น (แชททั่วไป) — ไม่ต้องลงทะเบียน
-    if id.is_empty() || id == crate::state::WS_DEFAULT_ID {
-        return Ok(ws_mod::ensure_default_dir(&state.store));
+#[tauri::command]
+pub fn project_base(state: State<'_, AppState>) -> Result<String, String> {
+    configured_base(&state.store)
+}
+
+fn base_file(store: &Store) -> PathBuf {
+    store
+        .dir
+        .join("profiles")
+        .join(crate::state::profile())
+        .join("app-dir.json")
+}
+
+fn configured_base(store: &Store) -> Result<String, String> {
+    match std::fs::read(base_file(store)) {
+        Ok(bytes) => {
+            return serde_json::from_slice::<String>(&bytes)
+                .map_err(|_| "กรุณาเลือก App Dir ใหม่ใน Settings".to_owned())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("อ่าน App Dir ไม่ได้ ({e})")),
     }
-    let list = ws_mod::all_workspaces(&state.store);
-    let w = ws_mod::find_ws(&list, id).ok_or_else(|| "ไม่พบพื้นที่ทำงานนี้".to_string())?;
-    Ok(PathBuf::from(&w.dir))
+    let root = dirs::document_dir()
+        .filter(|p| p.is_dir())
+        .or_else(dirs::home_dir)
+        .ok_or("เลือกโฟลเดอร์หลักเพื่อสร้างโปรเจกต์")?;
+    Ok(root.join("Vyn Projects").to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn set_project_base(state: State<'_, AppState>, dir: String) -> Result<(), String> {
+    save_base(&state.store, &dir)
+}
+
+fn save_base(store: &Store, dir: &str) -> Result<(), String> {
+    let path = PathBuf::from(dir);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("เลือกโฟลเดอร์ที่มีอยู่จริง".into());
+    }
+    let probe = path.join(format!(".vyn-check-{:032x}", rand::random::<u128>()));
+    std::fs::create_dir(&probe).map_err(|e| format!("สร้างโฟลเดอร์ที่นี่ไม่ได้ กรุณาเลือกที่อื่น ({e})"))?;
+    std::fs::remove_dir(&probe).map_err(|e| e.to_string())?;
+    let file = base_file(store);
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    let tmp = file.with_extension(format!("{:032x}.tmp", rand::random::<u128>()));
+    std::fs::write(&tmp, serde_json::to_vec(dir).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &file).map_err(|e| {
+        let _ = std::fs::remove_file(tmp);
+        e.to_string()
+    })
+}
+
+#[tauri::command]
+pub fn create_project(
+    state: State<'_, AppState>,
+    dir: String,
+    name: String,
+) -> Result<Workspace, String> {
+    create_configured(&state.store, &dir, &name)
+}
+
+fn create_configured(store: &Store, preview: &str, name: &str) -> Result<Workspace, String> {
+    let base = PathBuf::from(configured_base(store)?);
+    if base != std::path::Path::new(preview) {
+        return Err("App Dir เปลี่ยนแล้ว กรุณาเปิดหน้าสร้างโปรเจกต์อีกครั้ง".into());
+    }
+    if base_file(store).exists() && !base.is_dir() {
+        return Err("ไม่พบ App Dir ที่ตั้งไว้ กรุณาตรวจสอบไดรฟ์หรือเปลี่ยนใน Settings".into());
+    }
+    create_in(store, base, name)
+}
+
+fn create_in(store: &Store, base: PathBuf, name: &str) -> Result<Workspace, String> {
+    let name = name.trim();
+    ws_mod::validate_new_dir_name(name).map_err(err_msg)?;
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if name.ends_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"|?*"#.contains(c))
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+    {
+        return Err("ชื่อนี้ใช้เป็นชื่อโฟลเดอร์ไม่ได้ กรุณาเปลี่ยนชื่อ".into());
+    }
+    if !base.is_absolute()
+        || base
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("เลือกโฟลเดอร์หลักหรือระบุที่อยู่แบบเต็ม".into());
+    }
+    if store.load_workspaces().len() >= 20 {
+        return Err("มีครบ 20 โปรเจกต์แล้ว".into());
+    }
+    std::fs::create_dir_all(&base)
+        .map_err(|e| format!("สร้างโฟลเดอร์หลักไม่ได้ กรุณาเลือกตำแหน่งอื่น ({e})"))?;
+    let path = base.join(name);
+    std::fs::create_dir(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "มีชื่อนี้อยู่แล้ว เปลี่ยนชื่อหรือเลือกเปิดโฟลเดอร์เดิม".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "ไม่มีสิทธิ์เขียน กรุณาเลือกโฟลเดอร์หลักอื่น".to_owned(),
+        _ => format!("สร้างโฟลเดอร์ไม่ได้ ({e})"),
+    })?;
+    ws_mod::add_workspace(store, &path.to_string_lossy(), None).map_err(|e| {
+        let _ = std::fs::remove_dir(&path);
+        err_msg(e)
+    })
+}
+
+fn ws_root_dir(state: &AppState, ws: &str) -> Result<PathBuf, String> {
+    ws_root(&state.store, Some(ws))
 }
 
 #[tauri::command]
@@ -1311,10 +1436,7 @@ pub async fn suggest_title(
     }
 
     // key เหมือนการรันปกติ (key ผู้ใช้ → key ของเครื่อง)
-    let ws_dirs: Vec<PathBuf> = ws_mod::all_workspaces(&state.store)
-        .iter()
-        .map(|w| PathBuf::from(&w.dir))
-        .collect();
+    let ws_dirs: Vec<PathBuf> = Vec::new();
     let sid_ref = sid.as_deref().filter(|s| !s.trim().is_empty());
     let (api_key, _src) = pick_api_key(&state, sid_ref, &ws_dirs);
     let Some(api_key) = api_key else {
@@ -1403,6 +1525,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_creation_from_name_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path().join("state"));
+        let base = temp.path().join("Documents").join("Vyn Projects");
+        assert!(create_in(&store, base.clone(), "../escape").is_err());
+        assert!(create_in(&store, base.clone(), "CON.txt").is_err());
+        assert!(!base.exists());
+        let ws = create_in(&store, base.clone(), "test0011").unwrap();
+        let root = ws_root(&store, Some(&ws.id)).unwrap();
+        assert_eq!(root, base.join("test0011"));
+        std::fs::write(root.join("sample.txt"), "ok").unwrap();
+        assert!(create_in(&store, base.clone(), "test0011").is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join("sample.txt")).unwrap(),
+            "ok"
+        );
+        assert_eq!(store.load_workspaces().len(), 1);
+        assert!(PathBuf::from(configured_base(&store).unwrap()).is_absolute());
+        let a = base.to_str().unwrap();
+        save_base(&store, a).unwrap();
+        let restored = Store::new(store.dir.clone());
+        assert_eq!(configured_base(&restored).unwrap(), a);
+        create_configured(&restored, a, "second").unwrap();
+        assert!(base.join("second").is_dir());
+        let other = temp.path().join("Other");
+        std::fs::create_dir(&other).unwrap();
+        let b = other.to_str().unwrap();
+        save_base(&restored, b).unwrap();
+        assert!(create_configured(&restored, a, "stale").is_err());
+        create_configured(&restored, b, "third").unwrap();
+        assert!(other.join("third").is_dir());
+        assert!(base.join("second").is_dir());
+        assert!(save_base(&restored, "missing").is_err());
+        assert_eq!(configured_base(&restored).unwrap(), b);
+    }
+
+    #[test]
+    fn general_and_stale_ids_cannot_resolve_a_project() {
+        let base = std::env::temp_dir().join(format!("vyn-scope-{}", std::process::id()));
+        let store = Store::new(base.clone());
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = ws_mod::add_workspace(&store, folder.to_str().unwrap(), None).unwrap();
+        for id in [
+            None,
+            Some(""),
+            Some("ws-default"),
+            Some("ws-root"),
+            Some("missing"),
+        ] {
+            assert!(ws_root(&store, id).is_err());
+        }
+        assert_eq!(ws_root(&store, Some(&project.id)).unwrap(), folder);
+        assert!(!base.join("general").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn clean_title_strips_quotes_and_extra_lines() {
         assert_eq!(clean_title("\"แก้บั๊ก login\""), "แก้บั๊ก login");
         assert_eq!(clean_title("  รีเฟรชต้นไม้  "), "รีเฟรชต้นไม้");
@@ -1436,8 +1616,9 @@ mod tests {
         let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
-        let sig = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
-            .expect("ควรเริ่มรันทันที");
+        let sig =
+            signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
+                .expect("ควรเริ่มรันทันที");
 
         // จองแล้วต้อง "กำลังรัน" จริงทันที (ไม่ต้องรอ task ที่ spawn เริ่มทำงาน)
         let guard = runs.lock();
@@ -1454,8 +1635,9 @@ mod tests {
         let runs: parking_lot::Mutex<std::collections::HashMap<String, crate::RunSlot>> =
             parking_lot::Mutex::new(std::collections::HashMap::new());
 
-        let first = signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
-            .expect("เริ่มรัน");
+        let first =
+            signal_of(reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap())
+                .expect("เริ่มรัน");
         let second = reserve_chat_slot(&runs, "chat-a", &dummy_run("chat-a"), false).unwrap();
         assert!(
             matches!(second, SlotDecision::Queued),

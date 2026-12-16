@@ -43,3 +43,14 @@ desktop/*.log
 desktop/r15-quality.json
 desktop/tools/probe-ids.json
 desktop-rust-port.zip
+
+# Local profiles, generated schemas and installer artifacts
+/profiles/
+/desktop/src-tauri/gen/
+*.msi
+*.msi.backup
+*.log
+*.pfx
+*.pem
+.DS_Store
+Thumbs.db

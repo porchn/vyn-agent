@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { isAgentBusy, store, type StoreState } from "../store";
 import Icon from "./icons";
 import Popover from "./Popover";
+import ProjectPicker from "./ProjectPicker";
 import Signal from "./Signal";
 import ModelPicker from "./ModelPicker";
 
@@ -14,6 +15,7 @@ export default function InputBar({
   draft: string;
   setDraft: (v: string) => void;
 }) {
+  const file = useRef<HTMLInputElement>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
 
   // ส่งด้วย Enter · ขึ้นบรรทัดใหม่ด้วย Shift+Enter
@@ -41,14 +43,16 @@ export default function InputBar({
   };
 
   const fresh = !state.entries.length;
-  const code = state.settings.mode === "code";
+  const ws = store.currentWorkspace();
+  useEffect(()=>{if (!state.dialog) ref.current?.focus();},[state.currentSessionId,ws?.id,state.dialog]);
+  const code = !!ws && state.settings.mode === "code";
   const { planMode, specMode, delegate, temp } = state.settings;
   const ideas = code ? [
     ["folder", "สำรวจโปรเจกต์", "สำรวจโครงสร้างโปรเจกต์นี้ อธิบายส่วนสำคัญและวิธีเริ่มรัน โดยยังไม่แก้ไฟล์"],
     ["search", "ตรวจหาบั๊ก", "ตรวจโค้ดในโปรเจกต์นี้ หาจุดที่อาจทำงานผิดพลาด พร้อมอธิบายวิธีทดสอบ"],
     ["terminal", "เขียนเทสต์", "ช่วยเขียนเทสต์สำหรับ … โดยใช้รูปแบบเดียวกับเทสต์เดิมของโปรเจกต์"],
   ] : [
-    ["globe", "ค้นคว้าข้อมูล", "ค้นคว้าเรื่อง … สรุปข้อค้นพบสำคัญพร้อมลิงก์แหล่งข้อมูลที่ตรวจสอบได้"],
+    ["globe", "ระดมความคิด", "ช่วยเสนอแนวทางสำหรับ … พร้อมข้อดีและข้อจำกัด"],
     ["note", "สรุปเนื้อหา", "สรุปใจความสำคัญและสิ่งที่ควรทำต่อจากเนื้อหาต่อไปนี้\n"],
     ["compare", "เปรียบเทียบ", "เปรียบเทียบ … กับ … เป็นตาราง พร้อมข้อดี ข้อจำกัด และคำแนะนำ"],
   ];
@@ -86,7 +90,21 @@ export default function InputBar({
             }} />
         </div>
         <div className="composer-actions">
-          <div className="seg" role="group" aria-label="โหมดการทำงาน">
+          <button className="icon-btn" title="แนบข้อความจากไฟล์ UTF-8 (สูงสุด 24 KB)" aria-label="แนบไฟล์ข้อความ" onClick={()=>file.current?.click()}><Icon name="plus" size={16}/></button>
+          <input type="file" hidden ref={file} accept="text/*,.md,.json,.csv,.ts,.tsx,.py,.rs" onChange={async e=>{
+            const item=e.target.files?.[0];
+            e.target.value="";
+            if (!item) return;
+            if (item.size>24576) return alert("เลือกไฟล์ข้อความขนาดไม่เกิน 24 KB");
+            try {
+              const content=new TextDecoder("utf-8",{fatal:true}).decode(await item.arrayBuffer());
+              if (content.includes("\0")) throw Error();
+              if (store.getSnapshot().currentSessionId===state.currentSessionId && ref.current)
+                setDraft([ref.current.value,"["+item.name+"]",content].filter(Boolean).join("\n"));
+            } catch {alert("เปิดได้เฉพาะไฟล์ข้อความ UTF-8");}
+          }}/>
+          <ProjectPicker key={state.currentSessionId} state={state}/>
+          {ws && <div className="seg" role="group" aria-label="โหมดการทำงาน">
             <button aria-pressed={!code} className={code ? "" : "on"} title="ค้นคว้าและสรุปข้อมูล"
               onClick={() => store.updateSettings({ mode: "research" })}>
               <Icon name="globe" size={15} />วิจัย
@@ -95,7 +113,7 @@ export default function InputBar({
               onClick={() => store.updateSettings({ mode: "code" })}>
               <Icon name="terminal" size={15} />โค้ด
             </button>
-          </div>
+          </div>}
           <ModelPicker state={state} />
           <span className="spacer"/>
           {workers > 0 && (
@@ -104,9 +122,9 @@ export default function InputBar({
             </span>
           )}
           <Popover className="preferences" label="ตัวเลือกการทำงาน"
-            button={<><Icon name="sliders" size={17} />{(planMode || specMode) && <span>{planMode ? "วางแผน" : "สเปก"}</span>}</>}>
+            button={<><Icon name="sliders" size={17} />{ws && (planMode || specMode) && <span>{planMode ? "วางแผน" : "สเปก"}</span>}</>}>
             <strong>ตัวเลือกการทำงาน</strong>
-            {([
+            {ws && ([
               ["planMode", "clipboard", "วางแผนก่อนลงมือ", "รอคุณตรวจและอนุมัติแผน"],
               ["specMode", "file", "เขียนสเปก", "ระบุความต้องการ ออกแบบ และแบ่งงาน"],
               ["delegate", "branch", "มอบงานย่อย", "ให้ Agent แบ่งงานและตรวจผล"],
@@ -114,6 +132,11 @@ export default function InputBar({
               <button key={key} aria-pressed={state.settings[key]} onClick={() => toggle(key)}>
                 <Icon name={icon} size={17} /><span>{label}<small>{hint}</small></span><i />
               </button>)}
+            <label>การเคลื่อนไหวพื้นหลัง
+              <select value={state.settings.motion} onChange={e=>store.updateSettings({motion:e.target.value as typeof state.settings.motion})}>
+                <option value="off">ปิด</option><option value="subtle">นุ่มนวล</option><option value="dynamic">ชัดเจน</option>
+              </select>
+            </label>
             <label>ความคิดสร้างสรรค์
               <input type="number" step="0.1" min="0" max="2" value={temp ?? ""} placeholder="อัตโนมัติ"
                 onChange={e => store.updateSettings({temp: e.target.value === "" ? null : Number(e.target.value)})} />

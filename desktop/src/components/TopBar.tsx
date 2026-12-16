@@ -74,7 +74,7 @@ export default function TopBar({
       </button>
       <div className="crumbs">
         <span className="ws-pill" title={ws?.dir}>
-          <Icon name="folder" size={16} /><b>{ws?.name ?? "ทั่วไป"}</b>
+          <Icon name={ws?"folder":"chat"} size={16} /><b>{ws?.name ?? "ทั่วไป"}</b>
         </span>
         <Icon name="chevron" size={12} />
         <span className="crumb-current">{current?.title || "แชทใหม่"}</span>
@@ -84,7 +84,7 @@ export default function TopBar({
           {ctxLimit > 0 && <span className={"ctx-bar" + ctxLevel}><i style={{ width: pct + "%" }} /></span>}
           {fmt(ctxUsed)}{ctxLimit ? " / " + fmt(ctxLimit) : ""}
         </span>}
-        <Popover label="เครื่องมือของ Agent" className="toolbox"
+        {ws && <><Popover label="เครื่องมือของ Agent" className="toolbox"
           button={<><Icon name="blocks" size={17}/><span>เครื่องมือ</span><Icon name="chevronDown" size={12}/></>}>
           {panels.map(([panel, icon, label, count]) => (
             <button key={panel} data-close onClick={() => onOpenPanel(panel)}>
@@ -98,6 +98,7 @@ export default function TopBar({
           aria-label="แผงโปรเจกต์" aria-pressed={projectOpen}>
           <Icon name="panelRight" size={16} /><span>โปรเจกต์</span>
         </button>
+        </>}
         <button className="icon-btn" onClick={() => store.toggleTheme()}
           title={state.theme === "dark" ? "ใช้ธีมสว่าง" : "ใช้ธีมมืด"} aria-label="สลับธีม">
           <Icon name={state.theme === "dark" ? "sun" : "moon"} size={18} />

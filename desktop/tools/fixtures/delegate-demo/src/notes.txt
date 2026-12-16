@@ -1,4 +1,0 @@
-feature-flag notes (F3 — agent ต้องหาไฟล์นี้แล้วตอบ path ถูก)
-- ระบบเปิด/ปิดฟีเจอร์ใหม่ใช้ feature flag ชื่อ "new-checkout"
-- ค่าเริ่มต้นของ flag คือ off
-- ไฟล์ที่อธิบายรายละเอียดคือ src/notes.txt (ไฟล์นี้)

@@ -348,3 +348,8 @@ export function appInfo(): Promise<{
 }> {
   return invoke("app_info");
 }
+
+export function createProject(dir:string,name:string) { return invoke<Workspace>("create_project",{dir,name}); }
+
+export function projectBase() { return invoke<string>("project_base"); }
+export function setProjectBase(dir:string) { return invoke<void>("set_project_base",{dir}); }

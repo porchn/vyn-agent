@@ -1,7 +1,7 @@
 {
   "name": "vyn-agent-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.7",
   "type": "module",
   "description": "Vyn Agent — Compounding AI agent (Rust + Tauri desktop app)",
   "scripts": {

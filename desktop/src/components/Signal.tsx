@@ -10,23 +10,22 @@ export default function Signal() {
       <svg viewBox="0 0 1100 260" preserveAspectRatio="none" fill="none">
         <defs>
           <linearGradient id="trace">
-            <stop stopColor="#449efb" stopOpacity=".32"/>
-            <stop offset=".17" stopColor="#43d2ff" stopOpacity=".82"/>
+            <stop stopColor="#16bea7" stopOpacity=".32"/>
+            <stop offset=".17" stopColor="#39dfc3" stopOpacity=".82"/>
             <stop offset=".38" stopColor="#5495ff" stopOpacity=".08"/>
             <stop offset=".46" stopColor="#6795ff" stopOpacity="0"/>
             <stop offset=".54" stopColor="#667dff" stopOpacity="0"/>
             <stop offset=".72" stopColor="#7b8dff" stopOpacity=".36"/>
-            <stop offset=".88" stopColor="#987bff" stopOpacity=".85"/>
+            <stop offset=".88" stopColor="#28bfcb" stopOpacity=".85"/>
             <stop offset="1" stopColor="#567cff" stopOpacity=".5"/>
           </linearGradient>
         </defs>
-        {lines.map((d,i) => <path key={i} d={d} stroke="url(#trace)" strokeWidth={i % 10 ? .72 : 1}
-          opacity={i % 10 ? .36 : .8} />)}
-        {[[83,112],[198,82],[251,144],[314,124],[401,99],[708,124],[805,116],[903,145],[974,104],[1035,154]].map(([x,y],i) =>
-          <g key={x} fill={i < 5 ? "#58ceff" : "#a091ff"}>
-            <circle cx={x} cy={y} r={i%3 ? 4 : 7} opacity=".1"/>
-            <circle cx={x} cy={y} r={i%3 ? 1.4 : 2.3}/>
-          </g>)}
+        {[0,1,2].map(layer => (
+          <g className="current" key={layer}>
+            {lines.map((d,i) => i%3===layer && <path key={i} d={d} stroke="url(#trace)"
+              strokeWidth={i%10 ? .85 : 1.25} opacity={i%10 ? .44 : .78} />)}
+          </g>
+        ))}
       </svg>
       <img src="/agent.svg" alt="" width="84" height="84" />
     </div>

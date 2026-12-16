@@ -115,6 +115,43 @@ impl Default for AppState {
 }
 
 /// entry point ของแอป
+fn open_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "windows")]
+    use tauri::Manager;
+    let config = app.config().app.windows.first().ok_or("Missing main window configuration")?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let override_dir = std::env::var_os("VYN_WEBVIEW_DATA_DIR").filter(|path| !path.is_empty());
+        let profile = if let Some(path) = override_dir {
+            let path = std::path::PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err("VYN_WEBVIEW_DATA_DIR must be an absolute path".into());
+            }
+            std::fs::create_dir_all(&path)?;
+            path
+        } else {
+            let standard = app.path().app_local_data_dir()?;
+            match std::fs::create_dir_all(&standard) {
+                Ok(()) => standard,
+                Err(error) => {
+                    tracing::warn!(%error, "Default WebView2 profile is unavailable");
+                    let fallback = app.path().app_data_dir()?.join("WebView2");
+                    std::fs::create_dir_all(&fallback)?;
+                    fallback
+                }
+            }
+        };
+        let profile = profile.join(crate::state::profile());
+        std::fs::create_dir_all(&profile)?;
+        builder.data_directory(profile)
+    };
+
+    builder.build()?;
+    Ok(())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -122,6 +159,8 @@ pub fn run() {
         )
         .init();
 
+    #[cfg(windows)]
+    let profile_result = crate::state::init_profile();
     let state = AppState::new();
     tracing::info!(
         data_dir = ?state.config.read().data_dir,
@@ -132,6 +171,23 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .setup(move |app| {
+            #[cfg(windows)]
+            let result = profile_result.map_err(Into::into).and_then(|_| open_main_window(app));
+            #[cfg(not(windows))]
+            let result = open_main_window(app);
+            if let Err(error) = result {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                tracing::error!(%error, "Vyn Agent could not open its window");
+                let handle = app.handle().clone();
+                app.dialog()
+                    .message(format!("เปิด Vyn Agent ไม่สำเร็จ\n\n{error}"))
+                    .title("Vyn Agent")
+                    .kind(MessageDialogKind::Error)
+                    .show(move |_| handle.exit(1));
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::ask,
             commands::stop_run,
@@ -148,6 +204,9 @@ pub fn run() {
             commands::restore_checkpoint,
             commands::get_workspaces,
             commands::add_workspace,
+            commands::project_base,
+            commands::set_project_base,
+            commands::create_project,
             commands::remove_workspace,
             commands::list_tree,
             commands::create_dir,
