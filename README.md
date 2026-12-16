@@ -4,11 +4,11 @@
 
 ผู้ช่วย AI สำหรับ Windows ที่แยกแชตทั่วไปออกจากงานในโปรเจกต์ เริ่มคุยได้ทันที แล้วเลือกโฟลเดอร์เมื่อพร้อมให้ Agent ทำงานกับไฟล์
 
-**[ดาวน์โหลด Vyn Agent 0.1.9 สำหรับ Windows x64 (.msi)](https://github.com/porchn/vyn-agent/releases/download/v0.1.9/Vyn-Agent-0.1.9-Setup-r2-x64.msi)** · [รุ่นล่าสุด](https://github.com/porchn/vyn-agent/releases/latest) · [แจ้งปัญหา](https://github.com/porchn/vyn-agent/issues)
+**[ดาวน์โหลด Vyn Agent 0.2.1 สำหรับ Windows x64 (.msi)](https://github.com/porchn/vyn-agent/releases/download/v0.2.1/Vyn-Agent-0.2.1-Setup-x64.msi)** · [รุ่นล่าสุด](https://github.com/porchn/vyn-agent/releases/latest) · [แจ้งปัญหา](https://github.com/porchn/vyn-agent/issues)
 
 ## เริ่มใช้งาน
 
-1. ดาวน์โหลด **Vyn-Agent-0.1.9-Setup-r2-x64.msi** จากลิงก์ด้านบน ถ้าเปิด Vyn Agent อยู่ ให้ปิดก่อนอัปเดต
+1. ดาวน์โหลด **Vyn-Agent-0.2.1-Setup-x64.msi** จากลิงก์ด้านบน ถ้าเปิด Vyn Agent อยู่ ให้ปิดก่อนอัปเดต
 2. เปิด MSI เลือก **Install** หรือ **Update** แล้วกด **Open Vyn Agent** เมื่อเสร็จ
 3. เปิด **บัญชีของฉัน** ที่มุมล่างของแถบด้านข้าง ใส่ [OpenRouter API key](https://openrouter.ai/keys) แล้วบันทึก
 4. เลือกโมเดลและกด **แชตใหม่** ลองถามคำถามแรกได้เลย
@@ -43,13 +43,13 @@
 รุ่นนี้ยังไม่ได้ลงลายเซ็นดิจิทัล ตรวจสอบ SHA-256 ใน PowerShell จากโฟลเดอร์ที่ดาวน์โหลดไฟล์
 
 ```powershell
-Get-FileHash .\Vyn-Agent-0.1.9-Setup-r2-x64.msi -Algorithm SHA256
+Get-FileHash .\Vyn-Agent-0.2.1-Setup-x64.msi -Algorithm SHA256
 ```
 
-ค่าของรุ่น 0.1.9 คือ `D2370AF1DA26E8D3DFB01D14B9529426372BEF8A3F50D99C82D6F0D3E3B73686`
+ค่าของรุ่น 0.2.1 คือ `31FBAD0942307805584AD12644720F2BB9B581AE9E6B249125C17AB868060229`
 
 ## สำหรับนักพัฒนา
 
 โค้ด Desktop อยู่ใน [desktop/](desktop/) ใช้ React, TypeScript และ Tauri 2 ส่วน Web ใช้ Node.js และมีชุดทดสอบใน [tests/](tests/) ฟีเจอร์และการจัดเก็บข้อมูลของทั้งสองรุ่นแตกต่างกัน
 
-[คู่มือพัฒนาและทดสอบ](docs/development.md) · [บันทึกรุ่น 0.1.9](docs/release-0.1.9.md)
+[คู่มือพัฒนาและทดสอบ](docs/development.md) · [บันทึกรุ่น 0.2.1](https://github.com/porchn/vyn-agent/releases/tag/v0.2.1)
