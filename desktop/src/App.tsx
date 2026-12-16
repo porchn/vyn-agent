@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import Ambient from "./components/Ambient";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { store } from "./store";
@@ -39,7 +40,14 @@ export default function App() {
 
   useEffect(() => {
     store.init();
-    return () => store.dispose();
+    const win = getCurrentWindow();
+    const off = win.onCloseRequested(async event => {
+      event.preventDefault();
+      if (store.hasUnsavedChanges() && !window.confirm("Discard unsaved file edits?")) return;
+      try { await store.flush(); await win.destroy(); }
+      catch (e) { if (window.confirm(String(e) + "\nClose without saving?")) await win.destroy(); }
+    });
+    return () => { void off.then(remove => remove()); store.dispose(); };
   }, []);
 
   // เตือนก่อนปิดแท็บ/สลับแชทถ้ามีไฟล์ที่ยังไม่ได้บันทึก (เหมือนเว็บ)
@@ -82,6 +90,7 @@ export default function App() {
   const projectOpen = !!store.currentWorkspace() && state.view === "project";
   const chatSize = "clamp(min(320px, 50%), " + split + "%, 100% - min(338px, 50%))";
 
+  if (!state.loaded) return <main role="status">{state.error || "Opening Vyn Agent…"}</main>;
   return (
     <div className={collapsed ? "app collapsed" : "app"}>
       {!collapsed && <Sidebar state={state} />}

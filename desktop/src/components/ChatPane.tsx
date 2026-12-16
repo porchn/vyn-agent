@@ -1,3 +1,4 @@
+import RunHistory from "./RunHistory";
 import { useEffect, useRef, useState } from "react";
 import { isAgentBusy, store, TOOL_ICONS, TOOL_LABELS, type StoreState } from "../store";
 import Markdown from "./Markdown";
@@ -182,6 +183,7 @@ function PlanCard({
 
 /** คำตอบของ agent + สถานะใต้ข้อความ + ปุ่มจัดการ + แผงรายละเอียดแบบ inline */
 function AnswerBubble({
+  runId,
   entryId,
   text,
   activity,
@@ -190,6 +192,7 @@ function AnswerBubble({
   running,
   detailOpen,
 }: {
+  runId?: string;
   entryId: string;
   text: string;
   activity: ActivityEntry | null;
@@ -244,6 +247,7 @@ function AnswerBubble({
       </div>
 
       {/* ---- รายละเอียด: แสดงใต้ข้อความ (ไม่ใช่ popup) ---- */}
+      {detailOpen && runId && <RunHistory id={runId} />}
       {detailOpen && (
         <DetailPanel
           activity={activity}
@@ -309,6 +313,7 @@ export default function ChatPane({ state }: { state: StoreState }) {
         <AnswerBubble
           key={e.id}
           entryId={e.id}
+          runId={e.runId}
           text={e.text}
           activity={pendingActivity}
           userEntry={pendingUser}

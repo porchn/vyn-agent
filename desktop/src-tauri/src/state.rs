@@ -232,6 +232,7 @@ pub struct RunEvent {
 // ---------------------------------------------------------------------
 #[derive(Debug, Clone)]
 pub struct Store {
+    local: bool,
     pub dir: PathBuf,
 }
 
@@ -274,7 +275,18 @@ pub fn init_profile() -> std::io::Result<()> {
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Store { dir }
+        Store { dir, local: false }
+    }
+    pub fn local(mut self) -> Self {
+        self.local = true;
+        self
+    }
+    pub fn db(&self) -> Result<Option<crate::local::Db>> {
+        if self.local {
+            Ok(Some(crate::local::Db::connect(&crate::local::path()?)?))
+        } else {
+            Ok(None)
+        }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -320,15 +332,28 @@ impl Store {
 
     // ---- workspaces ----
     pub fn load_workspaces(&self) -> Vec<Workspace> {
-        let list = self
-            .read_json::<Vec<Workspace>>("agent_workspaces.json")
-            .unwrap_or_default();
-        list.into_iter()
+        self.try_workspaces().unwrap_or_else(|e| {
+            tracing::error!(%e);
+            vec![]
+        })
+    }
+    pub fn try_workspaces(&self) -> Result<Vec<Workspace>> {
+        let list = if let Some(db) = self.db()? {
+            db.projects()?
+        } else {
+            self.read_json::<Vec<Workspace>>("agent_workspaces.json")
+                .unwrap_or_default()
+        };
+        Ok(list
+            .into_iter()
             .filter(|w| w.id != WS_ROOT_ID && w.id != WS_DEFAULT_ID)
-            .collect()
+            .collect())
     }
 
     pub fn save_workspaces(&self, list: &[Workspace]) -> Result<()> {
+        if let Some(db) = self.db()? {
+            return db.save_projects(list);
+        }
         self.write_json("agent_workspaces.json", &list)
     }
 

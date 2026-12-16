@@ -141,7 +141,7 @@ export interface ActivityCounts {
 
 export type ChatEntry =
   | { kind: "user"; id: string; ts: number; text: string }
-  | { kind: "answer"; id: string; ts: number; text: string }
+  | { kind: "answer"; runId?: string; id: string; ts: number; text: string }
   | { kind: "activity"; id: string; ts: number; counts: ActivityCounts; logs: string[]; runs: RunResult[] }
   | { kind: "error"; id: string; ts: number; text: string }
   | { kind: "plan"; id: string; ts: number; plan: PlanPayload };

@@ -353,3 +353,6 @@ export function createProject(dir:string,name:string) { return invoke<Workspace>
 
 export function projectBase() { return invoke<string>("project_base"); }
 export function setProjectBase(dir:string) { return invoke<void>("set_project_base",{dir}); }
+
+export const loadLocalData = () => invoke<{revision:number; theme:string; settings:unknown; sessions:unknown} | null>("load_local_data");
+export const saveLocalData = (snapshot: unknown, revision: number) => invoke<number>("save_local_data",{snapshot,revision});

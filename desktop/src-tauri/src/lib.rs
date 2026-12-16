@@ -12,6 +12,8 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod guards;
+mod local;
+mod observe;
 pub mod state;
 pub mod workspace;
 
@@ -76,7 +78,7 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let cfg = Config::default();
-        let store = Store::new(cfg.data_dir.clone());
+        let store = Store::new(cfg.data_dir.clone()).local();
         let config = Arc::new(RwLock::new(cfg));
         let agent = Agent::new(config.clone(), store.clone());
         let sessions = auth::Sessions::load(&store);
@@ -118,7 +120,12 @@ impl Default for AppState {
 fn open_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
     use tauri::Manager;
-    let config = app.config().app.windows.first().ok_or("Missing main window configuration")?;
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .ok_or("Missing main window configuration")?;
     let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
 
     #[cfg(target_os = "windows")]
@@ -152,15 +159,33 @@ fn open_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+fn prepare_local() -> error::Result<()> {
+    #[cfg(windows)]
+    state::init_profile()?;
+    let legacy = dirs::data_dir()
+        .ok_or_else(|| error::AppError::msg("AppData unavailable"))?
+        .join("thai-agentic")
+        .join("profiles")
+        .join(state::profile());
+    local::Db::initialize(&local::path()?, &legacy)
+}
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--init-local-db")) {
+        std::process::exit(
+            if prepare_local().is_ok() && state::profile() != "portable" {
+                0
+            } else {
+                1
+            },
+        );
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
-    #[cfg(windows)]
-    let profile_result = crate::state::init_profile();
+    let profile_result = prepare_local();
     let state = AppState::new();
     tracing::info!(
         data_dir = ?state.config.read().data_dir,
@@ -172,10 +197,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(state)
         .setup(move |app| {
-            #[cfg(windows)]
-            let result = profile_result.map_err(Into::into).and_then(|_| open_main_window(app));
-            #[cfg(not(windows))]
-            let result = open_main_window(app);
+            let result = profile_result
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+                .and_then(|_| open_main_window(app));
+
             if let Err(error) = result {
                 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
                 tracing::error!(%error, "Vyn Agent could not open its window");
@@ -189,6 +214,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            observe::run_history,
+            observe::rate_run,
+            local::load_local_data,
+            local::save_local_data,
             commands::ask,
             commands::stop_run,
             commands::get_models,

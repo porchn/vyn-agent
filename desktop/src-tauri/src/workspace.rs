@@ -127,7 +127,7 @@ pub fn add_workspace(store: &Store, dir: &str, owner: Option<String>) -> Result<
     if !path.is_dir() {
         return Err(AppError::msg(format!("โฟลเดอร์ไม่มีอยู่: {dir}")));
     }
-    let mut list = load_workspaces(store);
+    let mut list = store.try_workspaces()?;
     if list.len() >= 20 {
         return Err(AppError::msg("ถึงลิมิต 20 workspace แล้ว"));
     }
@@ -150,7 +150,7 @@ pub fn add_workspace(store: &Store, dir: &str, owner: Option<String>) -> Result<
 }
 
 pub fn remove_workspace(store: &Store, id: &str) -> Result<()> {
-    let mut list = load_workspaces(store);
+    let mut list = store.try_workspaces()?;
     if id == WS_ROOT_ID {
         return Err(AppError::msg("ลบ workspace หลักไม่ได้"));
     }

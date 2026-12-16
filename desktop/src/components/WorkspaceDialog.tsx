@@ -1,3 +1,5 @@
+import RunHistory from "./RunHistory";
+import { version } from "../../src-tauri/tauri.conf.json";
 import { useEffect, useState } from "react";
 import { store, type StoreState } from "../store";
 import { pickDirectory, projectBase, setProjectBase } from "../api";
@@ -72,6 +74,12 @@ export default function WorkspaceDialog({state}:{state:StoreState}) {
           </footer>
         </form>
       </section>
+      <section aria-labelledby="settings-history">
+        <h2 id="settings-history">Agent activity</h2>
+        <small>20 รอบล่าสุด · เก็บในเครื่องนี้</small>
+        <RunHistory />
+      </section>
+      <footer className="settings-version">{"Vyn Agent v" + version}</footer>
     </div>
   </div>;
   return <div className="modal-backdrop" onClick={close}>

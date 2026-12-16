@@ -1006,6 +1006,10 @@ async fn run_tool_calls(
         let ckpts = ckpts.clone();
 
         futs.push(async move {
+            let start=std::time::Instant::now();
+            let label=name.clone();
+            let hit=cached.is_some();
+            let outcome:Option<ToolResult>=async move {
             if ctx.depth > 0 && !WORKER_TOOLS.contains(&name) {
                 return Some(ToolResult {
                     id,
@@ -1115,6 +1119,11 @@ async fn run_tool_calls(
                 String::new()
             };
             Some(ToolResult { id, result, warn })
+            }.await;
+            let failed = outcome.as_ref().map_or(true, |v| v.result.starts_with("Error:") || (v.result.starts_with("### SANDBOX RUN") && v.result.lines().nth(1).is_some_and(|line| line != "exit 0")));
+            if failed {crate::observe::error("tool");}
+            crate::observe::event("tool",&label,if failed{"failed"}else if hit{"cached"}else{"ok"},start.elapsed().as_millis() as u64,Value::Null);
+            outcome
         });
     }
 
@@ -1449,7 +1458,13 @@ async fn delegate_tasks(
     )));
 
     // ---- สั่ง sub-agent ----
-    let (report, ckpts, written) = run_subagent(agent, task, opts, emit).await
+    let child=crate::observe::token(&task.id)[..12].to_owned();
+    let clock=std::time::Instant::now();
+    let result=crate::observe::CHILD.scope(child.clone(),run_subagent(agent, task, opts, emit)).await;
+    let stopped=opts.signal.load(Ordering::Relaxed)||opts.budget.stopped();
+    if result.is_err()&&!stopped{crate::observe::error("subagent");}
+    crate::observe::event("subagent",&child,if stopped{"stopped"}else if result.is_err(){"failed"}else{"completed"},clock.elapsed().as_millis() as u64,Value::Null);
+    let (report, ckpts, written) = result
         .map_err(|e| AppError::msg(format!("task {} escalated: {e}; ตรวจไฟล์ก่อนแก้ต่อ", task.id)))?;
     if opts.signal.load(Ordering::Relaxed) || opts.budget.stopped() {
         return Err(AppError::msg(format!("task {} cancelled, escalated", task.id)));
@@ -1460,6 +1475,7 @@ async fn delegate_tasks(
     let checks = task.machine_checks();
     let semantic = task.semantic_checks();
     let (passed, failed) = delegate::run_machine_check(&root, &checks);
+    if !checks.is_empty(){crate::observe::event("verification",&child,if failed.is_empty(){"passed"}else{"failed"},0,json!({"source":"machine","passed":passed.len(),"failed":failed.len()}));}
     if !passed.is_empty() {
         emit(AgentEvent::Log(delegate::log_machine_pass(&task.id, &passed)));
     }
@@ -1582,6 +1598,8 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
         format!(" · evidence: {}", evidence.join(", "))
     };
 
+    let verdict=match result.as_str(){"pass"|"passed"|"ok"=>Some("passed"),"fail"|"failed"=>Some("failed"),"escalate"|"escalated"=>Some("escalated"),_=>None};
+    if let Some(v)=verdict{crate::observe::event("verification",&crate::observe::token(&id)[..12],v,0,json!({"source":"main"}));}
     match result.as_str() {
         "pass" | "passed" | "ok" => {
             d.status = delegate::VerifyStatus::Passed;

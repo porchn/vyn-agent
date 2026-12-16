@@ -501,7 +501,14 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
         ..Default::default()
     };
 
-    let result = if key_ready {
+    let task_key = crate::observe::token(&format!(
+        "{}\0{}\0{}",
+        run.chat,
+        run.ws.as_deref().unwrap_or_default(),
+        run.task
+    ));
+    let result = crate::observe::observe(&run_id,&run.chat,run.ws.as_deref().unwrap_or_default(),task_key,&signal,async {
+    if key_ready {
         emit_event(&app, AgentEvent::Log(run.key_source.clone()), &run_id);
         if run.ws.is_none() {
             // General conversations never enter the tool dispatcher or load project memory.
@@ -524,16 +531,19 @@ async fn run_task(ctx: RunCtx, run: QueuedRun) {
                 .await
                 .map(|m| m.content)
         } else if ws_dir.is_none() {
+            crate::observe::error("workspace_unavailable");
             Err(AppError::msg("ไม่พบโฟลเดอร์โปรเจกต์"))
         } else {
             agent::agent_loop(&agent, &run.task, opts).await
         }
     } else {
         // ไม่มี key เลย → บอกวิธีแก้ (คู่แบบ FatalError ของ JS) แทน error ดิบ 401
+        crate::observe::error("missing_key");
         Err(AppError::msg(config::missing_key_hint(
             &config.read().data_dir,
         )))
-    };
+    }
+    }).await;
     // ไม่ต้องคืนค่า config กลางอีก — model/key เป็นราย-run (แก้ปัญหาแชทแย่ง model กัน)
 
     // ปล่อยสล็อตก่อนส่งผลสุดท้าย เพื่อให้ UI รับงานใหม่ได้หลัง run จบจริง
@@ -752,8 +762,8 @@ pub fn approve_plan(state: State<'_, AppState>) -> Result<Value, String> {
 // WORKSPACE + FILE TREE
 // =====================================================================
 #[tauri::command]
-pub fn get_workspaces(state: State<'_, AppState>) -> Vec<Workspace> {
-    ws_mod::all_workspaces(&state.store)
+pub fn get_workspaces(state: State<'_, AppState>) -> Result<Vec<Workspace>, String> {
+    state.store.try_workspaces().map_err(err_msg)
 }
 #[tauri::command]
 pub fn add_workspace(state: State<'_, AppState>, dir: String) -> Result<Workspace, String> {
@@ -779,13 +789,19 @@ fn base_file(store: &Store) -> PathBuf {
 }
 
 fn configured_base(store: &Store) -> Result<String, String> {
-    match std::fs::read(base_file(store)) {
-        Ok(bytes) => {
-            return serde_json::from_slice::<String>(&bytes)
-                .map_err(|_| "กรุณาเลือก App Dir ใหม่ใน Settings".to_owned())
+    if let Some(db) = store.db().map_err(|e| e.to_string())? {
+        if let Some(base) = db.get("base").map_err(|e| e.to_string())? {
+            return Ok(base);
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("อ่าน App Dir ไม่ได้ ({e})")),
+    } else {
+        match std::fs::read(base_file(store)) {
+            Ok(bytes) => {
+                return serde_json::from_slice::<String>(&bytes)
+                    .map_err(|_| "กรุณาเลือก App Dir ใหม่ใน Settings".to_owned())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("อ่าน App Dir ไม่ได้ ({e})")),
+        }
     }
     let root = dirs::document_dir()
         .filter(|p| p.is_dir())
@@ -807,6 +823,9 @@ fn save_base(store: &Store, dir: &str) -> Result<(), String> {
     let probe = path.join(format!(".vyn-check-{:032x}", rand::random::<u128>()));
     std::fs::create_dir(&probe).map_err(|e| format!("สร้างโฟลเดอร์ที่นี่ไม่ได้ กรุณาเลือกที่อื่น ({e})"))?;
     std::fs::remove_dir(&probe).map_err(|e| e.to_string())?;
+    if let Some(db) = store.db().map_err(|e| e.to_string())? {
+        return db.put("base", dir).map_err(|e| e.to_string());
+    }
     let file = base_file(store);
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = file.with_extension(format!("{:032x}.tmp", rand::random::<u128>()));
@@ -832,7 +851,11 @@ fn create_configured(store: &Store, preview: &str, name: &str) -> Result<Workspa
     if base != std::path::Path::new(preview) {
         return Err("App Dir เปลี่ยนแล้ว กรุณาเปิดหน้าสร้างโปรเจกต์อีกครั้ง".into());
     }
-    if base_file(store).exists() && !base.is_dir() {
+    let configured = match store.db().map_err(|e| e.to_string())? {
+        Some(db) => db.get("base").map_err(|e| e.to_string())?.is_some(),
+        None => base_file(store).exists(),
+    };
+    if configured && !base.is_dir() {
         return Err("ไม่พบ App Dir ที่ตั้งไว้ กรุณาตรวจสอบไดรฟ์หรือเปลี่ยนใน Settings".into());
     }
     create_in(store, base, name)

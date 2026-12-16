@@ -238,29 +238,60 @@ class Store {
     this.listeners.forEach((l) => l());
   }
 
+  private revision = 0;
+  private ready = false;
+  private pending?: string;
+  private writing?: Promise<void>;
+  private saved?: string;
+  private starting?: Promise<void>;
+
   private persist() {
+    if (!this.ready) return;
     try {
-      localStorage.setItem(LS_SETTINGS, JSON.stringify(this.state.settings));
-      localStorage.setItem(
-        LS_SESSIONS,
-        JSON.stringify(this.state.sessions.filter(s => s.entries?.length))
-      );
       if (this.state.sid) localStorage.setItem(LS_SID, this.state.sid);
       else localStorage.removeItem(LS_SID);
-    } catch {
-      /* localStorage ใช้ไม่ได้ → ไม่ persist (ไม่ crash) */
+    } catch { /* Session credentials stay outside the database. */ }
+    this.pending = JSON.stringify({
+      settings: this.state.settings,
+      theme: this.state.theme,
+      sessions: this.state.sessions.filter(s => s.entries?.length),
+    });
+    void this.flush().catch(e => this.apply({error: String(e)}));
+  }
+
+  async flush(): Promise<void> {
+    if (this.writing) return this.writing;
+    if (!this.pending) return;
+    this.writing = this.drain().finally(() => { this.writing = undefined; });
+    await this.writing;
+    if (this.pending) await this.flush();
+  }
+
+  private async drain() {
+    while (this.pending) {
+      const value = this.pending;
+      this.pending = undefined;
+      if (value === this.saved) continue;
+      try {
+        this.revision = await api.saveLocalData(JSON.parse(value), this.revision);
+        this.saved = value;
+      } catch (e) {
+        this.pending ??= value;
+        throw e;
+      }
     }
   }
 
-  private restore() {
-    try {
+  private async restore() {
+      const data = await api.loadLocalData();
+      this.revision = data?.revision ?? 0;
       this.state.sid = localStorage.getItem(LS_SID) || null;
-      const theme = localStorage.getItem(LS_THEME);
+      const theme = data ? data.theme : localStorage.getItem(LS_THEME);
       if (theme === "light" || theme === "dark") {
         this.state.theme = theme;
         this.applyTheme(theme);
       }
-      const raw = localStorage.getItem(LS_SETTINGS);
+      const raw = data ? JSON.stringify(data.settings) : localStorage.getItem(LS_SETTINGS);
       if (raw) {
         // Restore only current settings. Older clients persisted per-run limits here.
         const saved = JSON.parse(raw);
@@ -269,10 +300,11 @@ class Store {
         );
         this.state.settings = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) };
       }
-      const sraw = localStorage.getItem(LS_SESSIONS);
+      const sraw = data ? JSON.stringify(data.sessions) : localStorage.getItem(LS_SESSIONS);
       if (sraw) {
         const list = JSON.parse(sraw);
-        if (Array.isArray(list) && list.length) {
+        if (!Array.isArray(list)) throw Error("Invalid chat history");
+        if (list.length) {
           const saved: ChatSession[] = list.filter(s=>s.entries?.length);
           for (const session of saved) {
             const last = [...session.entries].reverse().find(e=>e.kind==="user");
@@ -286,9 +318,6 @@ class Store {
           }
         }
       }
-    } catch {
-      /* ข้อมูลเสีย → ใช้ค่าเริ่มต้น */
-    }
     if (!this.state.currentSessionId) {
       const s = this.newSession();
       this.state.sessions = [s];
@@ -298,12 +327,22 @@ class Store {
   }
 
   // ---- bootstrap ----
-  async init() {
-    this.restore();
+  init() { return this.starting ??= this.bootstrap(); }
+  private async bootstrap() {
+    try {
+      await this.restore();
+      this.ready = true;
+      if (!this.revision) {
+        this.persist();
+        await this.flush();
+      } else {
+        this.saved = JSON.stringify({settings:this.state.settings,theme:this.state.theme,sessions:this.state.sessions.filter(s=>s.entries?.length)});
+      }
+    } catch(e) { this.apply({error: String(e)}); return; }
     // โปรเจกต์/เซสชันต้องพร้อมทันที — ไม่รอรายชื่อโมเดล (ดึงจากเน็ต อาจช้าหรือล้ม)
     // เดิม Promise.all ทำให้เน็ตล่มแล้วทั้งแอปค้างที่ "ยังไม่ได้เลือกโปรเจกต์"
     try {
-      const workspaces = await api.getWorkspaces().catch(() => [] as Workspace[]);
+      const workspaces = await api.getWorkspaces();
       const ws = this.state.sessions.find(s=>s.id===this.state.currentSessionId)?.workspaceId;
       this.set({
         workspaces,
@@ -317,7 +356,7 @@ class Store {
         },
       });
     } catch (e) {
-      this.set({ loaded: true, error: String(e) });
+      this.apply({ error: String(e) }); return;
     }
 
     // โมเดลโหลดแยก — สำเร็จค่อยเติมในเมนูเลือกโมเดล
@@ -342,11 +381,6 @@ class Store {
   toggleTheme() {
     const next = this.state.theme === "dark" ? "light" : "dark";
     this.applyTheme(next);
-    try {
-      localStorage.setItem(LS_THEME, next);
-    } catch {
-      /* localStorage ใช้ไม่ได้ → ไม่ persist (ไม่ crash) */
-    }
     this.set({ theme: next });
   }
 
@@ -1316,11 +1350,12 @@ class Store {
           // อัปเดตบับเบิลที่ stream อยู่ (ไม่สร้างซ้ำ — เหมือน ui.html)
           const liveId = live.id;
           this.updateEntryIn(sessionId, liveId, (e) =>
-            e.kind === "answer" ? { ...e, text } : e
+            e.kind === "answer" ? { ...e, text, runId:ev.runId } : e
           );
         } else {
           this.pushEntry(sessionId, {
             kind: "answer",
+            runId: ev.runId,
             id: uid("e"),
             ts: Date.now(),
             text,
@@ -1330,6 +1365,7 @@ class Store {
         // รอบนี้จบ → ปลดธง "กำลังรัน" (ถ้ายังมีงานรอคิวของแชทนี้ ธง "รอคิว" ยังอยู่)
         this.setRunning(sessionId, false);
         if (ev.runId) this.runOwner.delete(ev.runId);
+        this.persist();
         // ได้คำตอบแรกแล้ว → ให้ AI ตั้งชื่อแชทให้ตรงกับบริบทที่คุย
         void this.autoTitle(sessionId);
         break;
@@ -1343,6 +1379,7 @@ class Store {
         });
         this.setRunning(sessionId, false);
         if (ev.runId) this.runOwner.delete(ev.runId);
+        this.persist();
         break;
       }
       case "run": {

@@ -872,6 +872,8 @@ async fn tool_run_command(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     result.push_str(diagnostic);
 
+    if outcome.code != 0 { crate::observe::error("command_exit"); }
+    crate::observe::event("command", "exit", if outcome.code == 0 { "ok" } else { "failed" }, outcome.ms, serde_json::json!(outcome.code));
     if let Some(sink) = &ctx.on_run {
         let mut text = out.clone();
         if !err.trim().is_empty() {

@@ -2,12 +2,16 @@
 const {buildSync} = require("esbuild");
 const assert = require("node:assert/strict");
 const storage = new Map();
+global.document={documentElement:{setAttribute(){}}};
 global.localStorage = {setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)};
 const projects = ["Alpha","Beta"].map(id=>({id,name:id,dir:id}));
+let local=null;
 const calls=[];
 global.window={__TAURI_INTERNALS__:{
   transformCallback:()=>1,
   invoke:async(cmd,args)=>{
+    if(cmd==="load_local_data") return structuredClone(local);
+    if(cmd==="save_local_data"){assert.equal(args.revision,local?.revision??0);local={...args.snapshot,revision:args.revision+1};return local.revision;}
     if(cmd==="get_workspaces") return projects;
     if(cmd==="ask"){calls.push(args);return "started"}
     if(cmd==="create_project")return {id:args.name,name:args.name,dir:args.dir};
@@ -28,9 +32,35 @@ const {store,render}=mod.exports;
 const snapshot=()=>store.getSnapshot();
 const answer=()=>store.handleEvent({type:"answer",data:"ok",runId:calls.at(-1).runId});
 (async()=>{
+  if (process.argv.includes("--migration")) {
+    const backup=JSON.stringify([{id:"legacy",workspaceId:"Alpha",title:"old",ts:1,entries:[{kind:"user",text:"old",ts:1}]}]);
+    storage.set("ra_sessions",backup);
+    storage.set("ra_settings","{}");
+    storage.set("ra_set",JSON.stringify({motion:"dynamic",apiKey:"never-copy"}));
+    storage.set("ra_theme","light");
+    storage.set("ra_sid","session-secret");
+    await Promise.all([store.init(),store.init()]);
+    await store.flush();
+    assert.equal(local.sessions[0].id,"legacy");
+    assert.equal(local.theme,"light");
+    assert.equal(local.settings.motion,"dynamic");
+    assert(!JSON.stringify(local).includes("never-copy"));
+    assert(!JSON.stringify(local).includes("session-secret"));
+    store.toggleTheme();
+    await store.flush();
+    assert.equal(storage.get("ra_sessions"),backup);
+    assert.equal(storage.get("ra_theme"),"light");
+    storage.set("ra_sessions","not JSON");
+    await store.restore();
+    assert.equal(snapshot().theme,"dark");
+    assert.equal(snapshot().currentSessionId,"legacy");
+    console.log("PASS first launch import, preserved backup, restart, credential exclusion");
+    return;
+  }
   await store.init();
   assert.equal(store.currentWorkspace(),null);
   assert.match(render(snapshot()),/ambient subtle idle/);
+  assert(render(snapshot()).includes('class="sidebar-version">v'+require("../src-tauri/tauri.conf.json").version+"<"));
   assert.match(render(snapshot()),/เลือกโปรเจกต์/);
   assert.doesNotMatch(render(snapshot()),/class="seg"/);
   store.newChat();store.newChat();
@@ -90,9 +120,12 @@ const answer=()=>store.handleEvent({type:"answer",data:"ok",runId:calls.at(-1).r
   assert.equal(calls.at(-1).task,"resume");
   assert.equal(calls.at(-1).ws,"Beta");
   answer();
+  await store.flush();
+  assert(local.sessions.some(s=>s.entries.some(e=>e.kind==="answer" && e.runId===calls.at(-1).runId)));
   const before = snapshot().sessions.map(s=>s.id);
   store.newChat();
-  store.restore();
+  await store.flush();
+  await store.restore();
   assert.deepEqual(snapshot().sessions.map(s=>s.id),before);
   assert.equal(store.currentWorkspace().id,"Beta");
   store.updateSettings({motion:"off"});

@@ -182,6 +182,18 @@ impl LlmClient {
         signal: &Arc<AtomicBool>,
         on_retry: &mut (dyn FnMut(&str) + Send),
     ) -> Result<LlmMessage> {
+        let start = std::time::Instant::now();
+        let result = self.call_inner(cfg, body, signal, on_retry).await;
+        crate::observe::model(body, start, &result, signal.load(Ordering::Relaxed));
+        result
+    }
+    async fn call_inner(
+        &self,
+        cfg: &Config,
+        body: &Value,
+        signal: &Arc<AtomicBool>,
+        on_retry: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<LlmMessage> {
         let mut attempt = 1usize;
         loop {
             match self.send(cfg, body, signal).await {
@@ -191,7 +203,9 @@ impl LlmClient {
                         .pointer("/choices/0/message")
                         .cloned()
                         .unwrap_or(Value::Object(Default::default()));
-                    let usage = data.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok());
+                    let usage = data
+                        .get("usage")
+                        .and_then(|u| serde_json::from_value(u.clone()).ok());
                     let mut out = parse_message(&msg);
                     out.usage = usage;
                     return Ok(out);
@@ -204,6 +218,7 @@ impl LlmClient {
                         return Err(e.into());
                     }
                     let wait = 1000u64 * 2u64.pow(attempt as u32 - 1);
+                    crate::observe::error("model_retry");
                     on_retry(&format!(
                         "  (attempt {attempt} failed: {} — retrying in {wait}ms)",
                         e.message()
@@ -224,6 +239,21 @@ impl LlmClient {
         on_delta: &mut (dyn FnMut(Option<&str>) + Send),
         on_retry: &mut (dyn FnMut(&str) + Send),
     ) -> Result<LlmMessage> {
+        let start = std::time::Instant::now();
+        let result = self
+            .call_stream_inner(cfg, body, signal, on_delta, on_retry)
+            .await;
+        crate::observe::model(body, start, &result, signal.load(Ordering::Relaxed));
+        result
+    }
+    async fn call_stream_inner(
+        &self,
+        cfg: &Config,
+        body: &Value,
+        signal: &Arc<AtomicBool>,
+        on_delta: &mut (dyn FnMut(Option<&str>) + Send),
+        on_retry: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<LlmMessage> {
         let mut attempt = 1usize;
         loop {
             let mut emitted = false;
@@ -237,6 +267,7 @@ impl LlmClient {
                         return Err(e.into());
                     }
                     let wait = 1000u64 * 2u64.pow(attempt as u32 - 1);
+                    crate::observe::error("model_retry");
                     on_retry(&format!(
                         "  (attempt {attempt} failed: {} — retrying in {wait}ms)",
                         e.message()
@@ -293,6 +324,7 @@ impl LlmClient {
                     return Err(AppError::msg(format!("stream failed: {err}")));
                 }
                 let wait = 1000u64 * 2u64.pow(attempt as u32 - 1);
+                crate::observe::error("model_retry");
                 on_retry(&format!(
                     "  (attempt {attempt} failed: {err} — retrying in {wait}ms)"
                 ));

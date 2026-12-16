@@ -1,16 +1,16 @@
 # Build a per-user x64 MSI offline with the Windows Installer automation API.
 param([string]$Exe = "$PSScriptRoot\..\src-tauri\target\release\vyn-agent.exe",
-      [string]$OutDir = "$PSScriptRoot\..\src-tauri\target\release\bundle\msi")
+      [string]$OutDir = "$PSScriptRoot\..\src-tauri\target\release\bundle\msi\sharp")
 $ErrorActionPreference = "Stop"
 $program = Get-Item -LiteralPath $Exe
 if ($program.VersionInfo.ProductName -ne "Vyn Agent") { throw "Expected a Vyn Agent release" }
 # MSI identity is stable for this release so the same package can repair it.
 # For a later release, bump the installer version and assign a new ProductCode.
-$version = "0.1.7"
+$version = "0.1.9"
 if ($program.VersionInfo.FileVersion -ne $version) { throw "Build the matching application before packaging" }
-$code = "{E065992F-287F-4CAF-B337-9AF7F5DBEAF6}"
+$code = "{A5D43B38-B915-4DB5-8533-1AD55CE46B7B}"
 $out = (New-Item -ItemType Directory -Force $OutDir).FullName
-$dest = Join-Path $out "Vyn-Agent-$version-x64.msi"
+$dest = Join-Path $out "Vyn-Agent-$version-Setup-r2-x64.msi"
 if (Test-Path -LiteralPath $dest) {
   throw "Already published. Reuse the original MSI for repair or bump ProductVersion and ProductCode."
 }
@@ -64,7 +64,7 @@ try {
   $upgrade = "{452959B7-0845-4458-824F-E16D44497B5C}"
   Add-MsiTable Property "Property|Value" "s72|l0" Property @(
     "ProductCode|$code","ProductName|Vyn Agent","Manufacturer|Vyn Agent","ProductVersion|$version",
-    "ProductLanguage|1033","UpgradeCode|$upgrade","ARPPRODUCTICON|Vyn.ico","ARPNOMODIFY|1","SecureCustomProperties|PREVIOUSVYN;VYNPROFILE","VYNPROFILE|new")
+    "ProductLanguage|1033","UpgradeCode|$upgrade","ARPPRODUCTICON|Vyn.ico","ARPNOMODIFY|1","SecureCustomProperties|PREVIOUSVYN;VYNPROFILE","VYNPROFILE|new","DefaultUIFont|Normal","DoneTitle|Vyn Agent is ready","DoneText|Open Vyn Agent now or find it in the Start menu whenever you are ready.")
   Add-MsiTable Directory "Directory|Directory_Parent|DefaultDir" "s72|S72|l255" Directory @(
     "TARGETDIR||SourceDir","LocalAppDataFolder|TARGETDIR|.","INSTALLDIR|LocalAppDataFolder|VYNAGENT~Vyn Agent:.",
     "ProgramMenuFolder|TARGETDIR|.")
@@ -97,32 +97,107 @@ try {
     "$upgrade||$version||512||PREVIOUSVYN")
   # Opening this MSI again repairs the installed version. Explicit uninstall stays separate.
   Add-MsiTable CustomAction "Action|Type|Source|Target" "s72|i2|S72|L255" Action @(
-    "RepairMode|51|REINSTALLMODE|amus","RepairFeatures|51|REINSTALL|ALL")
+    "RemovalTitle|51|DoneTitle|Vyn Agent was removed","RemovalText|51|DoneText|Your project files and local data remain on this computer.",
+    "OpenApp|210|VynLauncher|","InitializeLocalDB|1042|VynExe|--init-local-db","RepairMode|51|REINSTALLMODE|amus","RepairFeatures|51|REINSTALL|ALL")
   $repair = "Installed AND NOT REMOVE AND NOT ADDLOCAL AND NOT REINSTALL AND NOT UPGRADINGPRODUCTCODE"
   $cost = @("FindRelatedProducts||25","AppSearch||50","RepairMode|$repair|90","RepairFeatures|$repair|91",
     "CostInitialize||800","FileCost||900","CostFinalize||1000")
-  $dialogs = @(
-    @{ Id = "SetupComplete"; Sequence = -1; Message = "Installation completed successfully. Open Vyn Agent from the Start menu." }
-    @{ Id = "SetupCancelled"; Sequence = -2; Message = "Installation was cancelled." }
-    @{ Id = "SetupFailed"; Sequence = -3; Message = "Installation did not complete. Check the Windows Installer error and try again." }
+  # Native full UI only. Silent installs never prompt or launch the app.
+  Add-MsiTable Binary "Name|Data" "s72|v0" Name @()
+  # Package only the original 48px frame, without resampling or falling back to 16px.
+  $ico = [IO.File]::ReadAllBytes($icon)
+  $frame = 0
+  for ($i=0; $i -lt [BitConverter]::ToUInt16($ico,4); $i++) {
+    $offset = 6 + 16*$i
+    if ($ico[$offset] -eq 48 -and $ico[$offset+1] -eq 48) { $frame=$offset; break }
+  }
+  if (!$frame) { throw "Installer needs the native 48px Vyn icon" }
+  $length = [BitConverter]::ToInt32($ico,$frame+8)
+  $start = [BitConverter]::ToInt32($ico,$frame+12)
+  $mark = [byte[]]::new(22+$length)
+  $mark[2]=1; $mark[4]=1; $mark[18]=22
+  [Array]::Copy($ico,$frame,$mark,6,12)
+  [Array]::Copy($ico,$start,$mark,22,$length)
+  [IO.File]::WriteAllBytes("$work\VynMark.ico",$mark)
+  Add-MsiStream Binary VynMark "$work\VynMark.ico"
+  # Visible + FixedSize + IconSize48. Center the image even at high display scaling.
+  $logoStyle = 1 -bor 0x100000 -bor 0x600000
+  Add-MsiTable TextStyle "TextStyle|FaceName|Size|Color|StyleBits" "s72|s32|i2|I4|I2" TextStyle @(
+    "Normal|Segoe UI|9|3153936|0","Heading|Segoe UI|15|3153936|1","Quiet|Segoe UI|9|6905940|0")
+  $pages = @(
+    @{ Id="Welcome"; Condition="NOT Installed AND NOT PREVIOUSVYN AND NOT REMOVE"; Seq=1100; Heading="Install Vyn Agent"; Body="Set up Vyn Agent for this Windows account. Setup adds a Start menu shortcut and prepares your local database."; Button="Install" }
+    @{ Id="UpdateApp"; Condition="PREVIOUSVYN AND NOT Installed AND NOT REMOVE"; Seq=1110; Heading="Update Vyn Agent"; Body="Close Vyn Agent before updating. Setup replaces the app files and keeps your local chats, projects and settings."; Button="Update" }
+    @{ Id="RepairApp"; Condition="Installed AND NOT REMOVE"; Seq=1120; Heading="Repair Vyn Agent"; Body="Close Vyn Agent before repairing. Setup restores the app files and Start menu shortcut and keeps your local data."; Button="Repair" }
+    @{ Id="RemoveApp"; Condition="REMOVE"; Seq=1130; Heading="Uninstall Vyn Agent"; Body="Remove the app and its Start menu shortcut. Your project files and local data stay on this computer. Reinstalling starts a new profile."; Button="Uninstall" }
+    @{ Id="SetupProgress"; Seq=1200; Heading="Setup in progress"; Body="Preparing Vyn Agent..." }
+    @{ Id="SetupComplete"; Seq=-1; Heading="[DoneTitle]"; Body="[DoneText]" }
+    @{ Id="SetupCancelled"; Seq=-2; Heading="Setup cancelled"; Body="Setup did not finish. You can run this installer again when you are ready." }
+    @{ Id="SetupFailed"; Seq=-3; Heading="Setup could not finish"; Body="Close Vyn Agent, check available disk space and try again. If setup still fails, note the Windows Installer error for support." }
   )
-  Add-MsiTable Dialog "Dialog|HCentering|VCentering|Width|Height|Attributes|Title|Control_First|Control_Default|Control_Cancel" "s72|i2|i2|i2|i2|I4|L128|s50|S50|S50" Dialog @(
-    $dialogs | ForEach-Object { "$($_.Id)|50|50|320|120|3|Vyn Agent Setup|Finish|Finish|Finish" })
-  Add-MsiTable Control "Dialog_|Control|Type|X|Y|Width|Height|Attributes|Property|Text|Control_Next|Help" "s72|s50|s20|i2|i2|i2|i2|I4|S50|L0|S50|L50" "Dialog_|Control" @(
-    $dialogs | ForEach-Object {
-      "$($_.Id)|Message|Text|16|18|288|59|3||$($_.Message)||"
-      "$($_.Id)|Finish|PushButton|242|91|62|17|3||Close|Finish|"
-    })
-  Add-MsiTable ControlEvent "Dialog_|Control_|Event|Argument|Condition|Ordering" "s72|s50|s50|l255|S255|i2" "Dialog_|Control_|Event|Argument|Condition" @(
-    $dialogs | ForEach-Object { "$($_.Id)|Finish|EndDialog|Return|1|1" })
+  $dialogs = @("ConfirmStop|50|50|285|94|3|Vyn Agent Setup|Resume|Resume|Resume")
+  $controls = @(
+    "ConfirmStop|Question|Text|16|14|255|34|3||Cancel setup? Windows Installer will undo changes made during this installation.||",
+    "ConfirmStop|Resume|PushButton|82|60|90|20|3||Continue setup|Stop|",
+    "ConfirmStop|Stop|PushButton|179|60|90|20|3||Cancel setup|Resume|")
+  $events = @("ConfirmStop|Resume|EndDialog|Return|1|1","ConfirmStop|Stop|EndDialog|Exit|1|1")
+  $sequence = @("RemovalTitle|REMOVE|1080","RemovalText|REMOVE|1081")
+  foreach ($p in $pages) {
+    $id = $p.Id
+    $sequence += "$id|$($p.Condition)|$($p.Seq)"
+    $attributes = 3
+    $first = "Finish"; $cancel = "Finish"
+    if ($p.Button) { $first="Proceed"; $cancel="Cancel" }
+    elseif ($id -eq "SetupProgress") { $attributes=1; $first="Cancel"; $cancel="Cancel" }
 
-  $outcomeRows = @($dialogs | ForEach-Object { "$($_.Id)||$($_.Sequence)" })
+    $dialogs += "$id|50|50|370|216|$attributes|Vyn Agent Setup|$first|$first|$cancel"
+    $controls += @(
+      "$id|Logo|Icon|12|10|44|44|$logoStyle||VynMark||",
+      "$id|Title|Text|60|14|294|26|3||{&Heading}$($p.Heading)||",
+      "$id|Build|Text|61|40|290|15|3||{&Quiet}Version [ProductVersion]    /    Windows x64||",
+      "$id|Rule|Line|0|64|370|1|1||||",
+      "$id|Message|Text|20|80|330|44|3||$($p.Body)||",
+      "$id|Bottom|Line|0|171|370|1|1||||")
+    if ($p.Button) {
+      $controls += @(
+        "$id|Location|Text|20|126|330|38|3||{&Quiet}[INSTALLDIR]||",
+        "$id|Proceed|PushButton|186|183|80|21|3||$($p.Button)|Cancel|",
+        "$id|Cancel|PushButton|273|183|78|21|3||Cancel|Proceed|")
+      $events += @("$id|Proceed|EndDialog|Return|1|1","$id|Cancel|EndDialog|Exit|1|1")
+    } elseif ($id -eq "SetupProgress") {
+      $controls += @(
+        "$id|Bar|ProgressBar|20|116|330|12|65537||||",
+        "$id|Hint|Text|20|138|330|20|3||{&Quiet}Keep this window open until setup finishes.||",
+        "$id|Cancel|PushButton|273|183|78|21|3||Cancel|Cancel|")
+      $events += "$id|Cancel|SpawnDialog|ConfirmStop|1|1"
+    } else {
+      if ($id -eq "SetupComplete") {
+        $controls += "$id|Launch|PushButton|162|183|104|21|3||Open Vyn Agent|Finish|"
+        $events += @("$id|Launch|EndDialog|Return|1|1","$id|Launch|DoAction|OpenApp|NOT REMOVE|2")
+      }
+      $next = if ($id -eq "SetupComplete") { "Launch" } else { $first }
+      $controls += "$id|Finish|PushButton|273|183|78|21|3||Close|$next|"
+      $events += "$id|Finish|EndDialog|Return|1|1"
+    }
+  }
+  Add-MsiTable Dialog "Dialog|HCentering|VCentering|Width|Height|Attributes|Title|Control_First|Control_Default|Control_Cancel" "s72|i2|i2|i2|i2|I4|L128|s50|S50|S50" Dialog $dialogs
+  Add-MsiTable Control "Dialog_|Control|Type|X|Y|Width|Height|Attributes|Property|Text|Control_Next|Help" "s72|s50|s20|i2|i2|i2|i2|I4|S50|L0|S50|L50" "Dialog_|Control" $controls
+  Add-MsiTable ControlEvent "Dialog_|Control_|Event|Argument|Condition|Ordering" "s72|s50|s50|l255|S255|i2" "Dialog_|Control_|Event|Argument|Condition" $events
+  Add-MsiTable ControlCondition "Dialog_|Control_|Action|Condition" "s72|s50|s50|s255" "Dialog_|Control_|Action|Condition" @("SetupComplete|Launch|Hide|REMOVE")
+  Add-MsiTable EventMapping "Dialog_|Control_|Event|Attribute" "s72|s50|s50|s50" "Dialog_|Control_|Event" @(
+    "SetupProgress|Bar|SetProgress|Progress","SetupProgress|Message|ActionText|Text")
+  Add-MsiTable ActionText "Action|Description|Template" "s72|L0|L0" Action @(
+    "InstallValidate|Checking disk space and app files...|","InstallInitialize|Preparing setup...|",
+    "RemoveExistingProducts|Updating the previous installation...|","RemoveFiles|Removing application files...|",
+    "RemoveShortcuts|Removing the Start menu shortcut...|","InstallFiles|Installing Vyn Agent...|",
+    "CreateShortcuts|Creating the Start menu shortcut...|","WriteRegistryValues|Saving setup information...|",
+    "InitializeLocalDB|Preparing your local database...|","RegisterProduct|Registering Vyn Agent with Windows...|",
+    "InstallFinalize|Finishing setup...|")
   Add-MsiTable InstallUISequence "Action|Condition|Sequence" "s72|S255|I2" Action (
-    $cost + @("ExecuteAction||1300") + $outcomeRows)
+    $cost + $sequence + @("ExecuteAction||1300"))
   Add-MsiTable InstallExecuteSequence "Action|Condition|Sequence" "s72|S255|I2" Action ($cost + @(
     "InstallValidate||1400","InstallInitialize||1500","RemoveExistingProducts|PREVIOUSVYN|1510",
     "ProcessComponents||1600","UnpublishFeatures||1800","RemoveRegistryValues||2600","RemoveShortcuts||3200",
-    "RemoveFiles||3500","InstallFiles||4000","CreateShortcuts||4500","WriteRegistryValues||5000",
+    "RemoveFiles||3500","InstallFiles||4000","CreateShortcuts||4500","WriteRegistryValues||5000","InitializeLocalDB|NOT REMOVE|5100",
     "RegisterUser||6000","RegisterProduct||6100","PublishFeatures||6300","PublishProduct||6400","InstallFinalize||6600"))
   Add-MsiTable AdminUISequence "Action|Condition|Sequence" "s72|S255|I2" Action @(
     "CostInitialize||800","FileCost||900","CostFinalize||1000","ExecuteAction||1300")

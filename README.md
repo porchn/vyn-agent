@@ -4,16 +4,20 @@
 
 ผู้ช่วย AI สำหรับ Windows ที่แยกแชตทั่วไปออกจากงานในโปรเจกต์ เริ่มคุยได้ทันที แล้วเลือกโฟลเดอร์เมื่อพร้อมให้ Agent ทำงานกับไฟล์
 
-**[ดาวน์โหลด Vyn Agent 0.1.7 สำหรับ Windows x64 (.msi)](https://github.com/porchn/vyn-agent/releases/download/v0.1.7/Vyn-Agent-0.1.7-x64.msi)** · [รุ่นล่าสุด](https://github.com/porchn/vyn-agent/releases/latest) · [แจ้งปัญหา](https://github.com/porchn/vyn-agent/issues)
+**[ดาวน์โหลด Vyn Agent 0.1.9 สำหรับ Windows x64 (.msi)](https://github.com/porchn/vyn-agent/releases/download/v0.1.9/Vyn-Agent-0.1.9-Setup-r2-x64.msi)** · [รุ่นล่าสุด](https://github.com/porchn/vyn-agent/releases/latest) · [แจ้งปัญหา](https://github.com/porchn/vyn-agent/issues)
 
 ## เริ่มใช้งาน
 
-1. ดาวน์โหลด **Vyn-Agent-0.1.7-x64.msi** จากลิงก์ด้านบน ถ้าเปิด Vyn Agent อยู่ ให้ปิดก่อนอัปเดต
-2. เปิด MSI รอข้อความยืนยันการติดตั้ง แล้วเปิด **Vyn Agent** จากเมนู Start
+1. ดาวน์โหลด **Vyn-Agent-0.1.9-Setup-r2-x64.msi** จากลิงก์ด้านบน ถ้าเปิด Vyn Agent อยู่ ให้ปิดก่อนอัปเดต
+2. เปิด MSI เลือก **Install** หรือ **Update** แล้วกด **Open Vyn Agent** เมื่อเสร็จ
 3. เปิด **บัญชีของฉัน** ที่มุมล่างของแถบด้านข้าง ใส่ [OpenRouter API key](https://openrouter.ai/keys) แล้วบันทึก
 4. เลือกโมเดลและกด **แชตใหม่** ลองถามคำถามแรกได้เลย
 
 แอปใช้ Microsoft Edge WebView2 Runtime และอินเทอร์เน็ตสำหรับเรียกโมเดล หากเครื่องยังไม่มี Runtime ให้ติดตั้งจาก [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) การใช้โมเดลอาจมีค่าใช้จ่ายตามราคาของผู้ให้บริการ
+
+## ประวัติการทำงาน
+
+ไปที่ **Settings → Agent activity** เพื่อดู 20 รอบล่าสุด หรือกด **รายละเอียด** ใต้คำตอบเพื่อดูการใช้เครื่องมือ งานย่อย ผลตรวจสอบ และให้คะแนน ข้อมูลอยู่ใน SQLite ของโปรไฟล์ในเครื่อง เมื่ออัปเดตจาก 0.1.7 ให้เปิดแอปครั้งแรกเพื่อนำเข้าแชตเดิม
 
 ## เลือกพื้นที่ทำงาน
 
@@ -39,13 +43,13 @@
 รุ่นนี้ยังไม่ได้ลงลายเซ็นดิจิทัล ตรวจสอบ SHA-256 ใน PowerShell จากโฟลเดอร์ที่ดาวน์โหลดไฟล์
 
 ```powershell
-Get-FileHash .\Vyn-Agent-0.1.7-x64.msi -Algorithm SHA256
+Get-FileHash .\Vyn-Agent-0.1.9-Setup-r2-x64.msi -Algorithm SHA256
 ```
 
-ค่าของรุ่น 0.1.7 คือ `5D3E654CE0A6DF12DD99F17435D4BB5220FB96BDCF65441BA45F7359D35F1DBF`
+ค่าของรุ่น 0.1.9 คือ `D2370AF1DA26E8D3DFB01D14B9529426372BEF8A3F50D99C82D6F0D3E3B73686`
 
 ## สำหรับนักพัฒนา
 
 โค้ด Desktop อยู่ใน [desktop/](desktop/) ใช้ React, TypeScript และ Tauri 2 ส่วน Web ใช้ Node.js และมีชุดทดสอบใน [tests/](tests/) ฟีเจอร์และการจัดเก็บข้อมูลของทั้งสองรุ่นแตกต่างกัน
 
-[คู่มือพัฒนาและทดสอบ](docs/development.md) · [บันทึกรุ่น 0.1.7](docs/release-0.1.7.md)
+[คู่มือพัฒนาและทดสอบ](docs/development.md) · [บันทึกรุ่น 0.1.9](docs/release-0.1.9.md)

@@ -1,3 +1,4 @@
+import { version } from "../../src-tauri/tauri.conf.json";
 import { useEffect, useId, useMemo, useState } from "react";
 import { formatContextCount, store, type StoreState } from "../store";
 import { DEFAULT_WS_ID } from "../types";
@@ -117,7 +118,9 @@ export default function Sidebar({ state }: { state: StoreState }) {
       </div>
 
       <button className="sidebar-settings" aria-current={state.dialog==="settings"?"page":undefined} onClick={()=>store.openDialog("settings")}>
-        <Icon name="sliders" size={17}/> Settings <Icon name="chevron" size={13}/>
+        <Icon name="sliders" size={17}/> Settings
+        <span className="sidebar-version">{"v" + version}</span>
+        <Icon name="chevron" size={13}/>
       </button>
       <button className="account-link" onClick={() => store.openDialog("account")} title="บัญชีและ API key">
         <span className="profile-mark">{state.profile?.name?.trim().slice(0, 1).toUpperCase() || <Icon name="user" size={18}/>}</span>

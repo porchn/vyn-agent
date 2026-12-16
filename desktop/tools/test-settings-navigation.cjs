@@ -1,7 +1,7 @@
 const {buildSync}=require("esbuild");
 const assert=require("node:assert/strict");
 const bundle=buildSync({entryPoints:["src/App.tsx"],external:["react","react/jsx-runtime","./components/*","./store"],bundle:true,platform:"node",format:"cjs",jsx:"automatic",write:false});
-const state={currentSessionId:"one",dialog:null,entries:[]};
+const state={loaded:true,currentSessionId:"one",dialog:null,entries:[]};
 const store={sessionWorkspaceId:()=>"ws-default",currentWorkspace:()=>null,getSnapshot:()=>state};
 const slots=[];
 let cursor;

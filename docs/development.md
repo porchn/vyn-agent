@@ -19,6 +19,8 @@ npm run app:dev
 ```powershell
 npm run build
 node tools/test-context.cjs
+node tools/test-context.cjs --migration
+node tools/test-observability.cjs
 node tools/test-project-form.cjs
 node tools/test-settings-navigation.cjs
 cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
@@ -35,7 +37,7 @@ npm run app:build -- --no-bundle -- --locked
 .\tools\build-msi.ps1
 ```
 
-ตัวติดตั้งอยู่ใน `desktop/src-tauri/target/release/bundle/msi/` เก็บ MSI ที่เผยแพร่แล้วไว้สำหรับติดตั้งซ้ำ แต่ละรุ่นใหม่ต้องปรับเวอร์ชันใน package.json, Cargo.toml, tauri.conf.json, lockfiles และ build-msi.ps1 ใช้ ProductCode ใหม่และคง UpgradeCode เดิม เผยแพร่ MSI เป็น Release asset พร้อม SHA-256
+ตัวติดตั้งอยู่ใน `desktop/src-tauri/target/release/bundle/msi/sharp/` เก็บ MSI ที่เผยแพร่แล้วไว้สำหรับติดตั้งซ้ำ แต่ละรุ่นใหม่ต้องปรับเวอร์ชันใน package.json, Cargo.toml, tauri.conf.json, lockfiles และ build-msi.ps1 ใช้ ProductCode ใหม่และคง UpgradeCode เดิม เผยแพร่ MSI เป็น Release asset พร้อม SHA-256
 
 ## Web และชุดทดสอบ Node.js
 

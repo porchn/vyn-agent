@@ -38,6 +38,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   slots.length=0;
   render("settings");await tick();
   const settings=render("settings");
+  assert(settings.some(n=>n.className==="settings-version" && n.children==="Vyn Agent v"+require("../src-tauri/tauri.conf.json").version));
   assert(settings.some(n=>n.className==="settings-page"));
   assert(settings.some(n=>n.type==="h1" && n.children==="Settings"));
   assert(settings.some(n=>n.type==="h2" && n.children==="Projects"));
