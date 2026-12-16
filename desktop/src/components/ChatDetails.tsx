@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { store, TOOL_ICONS, TOOL_LABELS } from "../store";
+import { isAgentBusy, store, TOOL_ICONS, TOOL_LABELS } from "../store";
 import Icon from "./icons";
 import type { ChatEntry } from "../types";
+import { formatUsage, TOKEN_USAGE_HINT } from "../lib/tokenBudget";
 
 /** แถวเครื่องมือหนึ่งครั้ง (แยกจาก log แบบเดียวกับ JS: "→ tool(args)") */
 export interface ToolCall {
@@ -56,14 +57,9 @@ export default function DetailPanel({
       <div className="detail-head">
         <Icon name="info" size={13} />
         <span className="detail-title">รายละเอียดรอบนี้</span>
-        {c?.steps ? (
-          <span className="detail-chip">
-            <Icon name="bolt" size={12} /> {c.steps} steps
-          </span>
-        ) : null}
-        {c?.tokens ? (
-          <span className="detail-chip">
-            <Icon name="chip" size={12} /> {c.tokens.toLocaleString()} tok
+        {c?.usage || c?.tokens ? (
+          <span className="detail-chip" title={TOKEN_USAGE_HINT}>
+            <Icon name="chip" size={12} /> {formatUsage(c)}
           </span>
         ) : null}
         {c?.errors ? (
@@ -75,6 +71,7 @@ export default function DetailPanel({
         {question ? (
           <button
             className="mini"
+            disabled={isAgentBusy(store.getSnapshot())}
             onClick={() => void store.resend(question.id)}
             title="ถามคำถามเดิมอีกครั้ง"
           >

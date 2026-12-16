@@ -2,8 +2,7 @@
 // ใช้: node tools/parity-check.mjs
 import { readFileSync } from "node:fs";
 
-const ROOT = "D:\\Github\\thai-agentic";
-const read = (p) => readFileSync(ROOT + "\\" + p, "utf8").replace(/\r\n/g, "\n");
+const read = p => readFileSync(new URL("../../" + p.replaceAll("\\", "/"), import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 const rustAffectLlm = read("desktop\\src-tauri\\src\\agent\\affect_llm.rs");
 const rustAffect = read("desktop\\src-tauri\\src\\agent\\affect.rs");
@@ -260,6 +259,15 @@ else fail("js: fallbackGoal รับข้อความปัจจุบั�
 const rustDelegate = read("desktop\\src-tauri\\src\\agent\\delegate.rs");
 const uiStore = read("desktop\\src\\store.ts");
 
+// Round 19 keeps the shortened instructions identical across both engines.
+for (const key of ["SYSTEM_PROMPT", "CODE_SYSTEM_PROMPT", "MEMBER_CODE_SYSTEM_PROMPT",
+  "TOOL_RULES", "SESSION_FOCUS_RULES", "SPARK_RULES"]) {
+  const rust = rustPrompt.split('pub const ' + key + ': &str = r#"')[1]?.split('"#;')[0];
+  const js = jsAgent.split('const ' + key + ' = `')[1]?.split('`;')[0];
+  if (!rust || !js) fail(key + " missing");
+  else cmpExact(key, rust, js);
+}
+
 // (ก) prompt 2 ชุด ต้องตรงกันทุกตัวอักษร
 const rustDelRules = rustPrompt.match(/pub const DELEGATE_RULES: &str = r#"([\s\S]*?)"#;/)?.[1];
 const jsDelRules = jsAgent.match(/const DELEGATE_RULES = `([\s\S]*?)`;/)?.[1];
@@ -279,11 +287,12 @@ else fail("js: SUB_SYSTEM_PROMPT = SYSTEM_PROMPT + SUB_RULES");
 
 // (ข) tool spec: research_subagent รับ brief/goal/scope/accept + มี task_verify
 for (const [name, lit] of [
-  ["research_subagent: goal", 'the chat goal this task belongs to'],
-  ["research_subagent: scope", "files the sub-agent may edit"],
-  ["research_subagent: accept", "pass criteria: file:<path> exists | file:<path> contains:<text> | file:<path> not-contains:<text>"],
-  ["research_subagent: brief", "self-contained brief: goal, files, expected output, what NOT to do"],
-  ["task_verify: description", "Close ONE delegated task: pass | fail | escalate. Evidence must be file:line."],
+  ["research_subagent: goal", 'overall chat goal'],
+  ["research_subagent: id", "unique, reuse after rollback only"],
+  ["research_subagent: scope", "≤5 relative write paths, empty = read-only"],
+  ["research_subagent: accept", "file:<path> exists | contains:<text> | not-contains:<text>"],
+  ["research_subagent: brief", "self-contained task, files, output, limits"],
+  ["task_verify: description", "Review a task with file:line evidence."],
   ["task_verify: id", "task id from research_subagent"],
 ]) {
   const inR = rustTools.includes(lit);
@@ -303,7 +312,7 @@ let jsSubNames = [];
 try {
   const { createRequire } = await import("node:module");
   const req = createRequire(import.meta.url);
-  const ra = req(ROOT + "\\research-agent.js");
+  const ra = req("../../research-agent.js");
   jsCounts = {
     code: String(ra.getTools("code").length),
     research: String(ra.getTools("research").length),
@@ -354,8 +363,8 @@ for (const [name, lit] of [
 // (ง3) รอบ #16: file_write เขียนได้เฉพาะใน scope ของ sub-agent (สร้างไฟล์ใหม่ได้)
 const rustCkpt = read("desktop\\src-tauri\\src\\agent\\checkpoint.rs");
 for (const [name, lit] of [
-  ["file_write: description ใหม่", "Write a text file. Main agent: reports/ only. Delegated sub-agent: only inside its assigned scope."],
-  ["file_write: path description ใหม่", "path inside reports/ (main agent) or inside the delegated scope (sub-agent)"],
+  ["file_write: description ใหม่", "Write text. Main: reports/ only. Worker: scope only."],
+  ["file_write: path description ใหม่", "relative path"],
   ["file_write: บังคับ scope", "รอบ #16: sub-agent เขียนได้เฉพาะใน scope ที่ main อนุญาต"],
   ["file_write: ข้อความ scope violation", "scope violation: "],
   ["file_write: ข้อความ reports/ ของ main", "Writes are only allowed inside reports/ (e.g. reports/my-report.md)"],

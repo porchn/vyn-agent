@@ -148,6 +148,7 @@ pub struct ToolCtx {
     pub live_specs: Arc<parking_lot::Mutex<Vec<Value>>>,
     /// รอบ #15: ไฟล์ที่ sub-agent ปัจจุบันแก้ได้ (None = ไม่จำกัด)
     pub scope: Option<Vec<String>>,
+    pub written: Arc<parking_lot::Mutex<super::checkpoint::WrittenFiles>>,
 }
 
 impl ToolCtx {
@@ -628,6 +629,9 @@ fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&abs, &content)?;
+    if ctx.depth > 0 {
+        ctx.written.lock().record(&abs, content.as_bytes());
+    }
     let name = abs
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -695,6 +699,9 @@ fn tool_file_edit(args: &Value, ctx: &ToolCtx) -> Result<String> {
         text.replacen(&old_str, &new_str, 1)
     };
     std::fs::write(&abs, &updated)?;
+    if ctx.depth > 0 {
+        ctx.written.lock().record(&abs, updated.as_bytes());
+    }
     let replaced = if replace_all { count } else { 1 };
     Ok(format!(
         "Edited {}: replaced {} occurrence{} ({} → {} chars)",
@@ -865,6 +872,8 @@ async fn tool_run_command(args: &Value, ctx: &ToolCtx) -> Result<String> {
     }
     result.push_str(diagnostic);
 
+    if outcome.code != 0 { crate::observe::error("command_exit"); }
+    crate::observe::event("command", "exit", if outcome.code == 0 { "ok" } else { "failed" }, outcome.ms, serde_json::json!(outcome.code));
     if let Some(sink) = &ctx.on_run {
         let mut text = out.clone();
         if !err.trim().is_empty() {
@@ -893,6 +902,8 @@ fn tool_memory_save(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let key: String = key.chars().take(60).collect();
     let note: String = note.chars().take(1000).collect();
 
+    let kind=match arg_str(args,"kind").as_str(){"decision"=>"decision","lesson"=>"lesson",_=>"project"};
+    if crate::memory::remember(&ctx.store,&ctx.root,kind,&key,&note)?{return Ok(format!("Saved {kind}: {key}"))}
     let mut list = ctx.store.load_memory_for(&ctx.root);
     list.retain(|m| m.key != key);
     list.push(MemoryEntry {
@@ -915,6 +926,7 @@ fn tool_memory_recall(args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Err(AppError::msg("query required"));
     }
     let words: Vec<&str> = q.split_whitespace().filter(|w| !w.is_empty()).collect();
+    if let Some(text)=crate::memory::recall(&ctx.store,&ctx.root,&q)?{return Ok(text)}
     let all = ctx.store.load_memory_for(&ctx.root);
     let hits: Vec<&MemoryEntry> = all
         .iter()

@@ -194,14 +194,13 @@ function PlaybookPanel({ ws }: { ws?: string | null }) {
           run_id: string;
           task: string;
           outcome: string;
-          steps: number;
           tok: number;
         };
         return (
           <div className="card" key={i}>
             <div>{e.task}</div>
             <div className="meta">
-              {e.outcome} · {e.steps} steps · {e.tok} tok
+              {e.outcome} · {e.tok} tok
             </div>
           </div>
         );

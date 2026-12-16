@@ -12,6 +12,10 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod guards;
+mod local;
+mod memory;
+mod data;
+mod observe;
 pub mod state;
 pub mod workspace;
 
@@ -34,6 +38,7 @@ pub struct QueuedRun {
     pub model: Option<String>,
     pub temp: Option<f64>,
     pub max_steps: Option<usize>,
+    pub token_budget: Option<u64>,
     pub history: Vec<agent::ChatMsg>,
     pub mode: String,
     pub plan_mode: bool,
@@ -75,7 +80,7 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let cfg = Config::default();
-        let store = Store::new(cfg.data_dir.clone());
+        let store = Store::new(cfg.data_dir.clone()).local();
         let config = Arc::new(RwLock::new(cfg));
         let agent = Agent::new(config.clone(), store.clone());
         let sessions = auth::Sessions::load(&store);
@@ -114,24 +119,111 @@ impl Default for AppState {
 }
 
 /// entry point ของแอป
+fn open_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "windows")]
+    use tauri::Manager;
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .ok_or("Missing main window configuration")?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let override_dir = std::env::var_os("VYN_WEBVIEW_DATA_DIR").filter(|path| !path.is_empty());
+        let profile = if let Some(path) = override_dir {
+            let path = std::path::PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err("VYN_WEBVIEW_DATA_DIR must be an absolute path".into());
+            }
+            std::fs::create_dir_all(&path)?;
+            path
+        } else {
+            let standard = app.path().app_local_data_dir()?;
+            match std::fs::create_dir_all(&standard) {
+                Ok(()) => standard,
+                Err(error) => {
+                    tracing::warn!(%error, "Default WebView2 profile is unavailable");
+                    let fallback = app.path().app_data_dir()?.join("WebView2");
+                    std::fs::create_dir_all(&fallback)?;
+                    fallback
+                }
+            }
+        };
+        let profile = profile.join(crate::state::profile());
+        std::fs::create_dir_all(&profile)?;
+        builder.data_directory(profile)
+    };
+
+    builder.build()?;
+    Ok(())
+}
+
+fn prepare_local() -> error::Result<()> {
+    #[cfg(windows)]
+    state::init_profile()?;
+    let legacy = dirs::data_dir()
+        .ok_or_else(|| error::AppError::msg("AppData unavailable"))?
+        .join("thai-agentic")
+        .join("profiles")
+        .join(state::profile());
+    local::Db::initialize(&local::path()?, &legacy)?;
+    let db=local::Db::connect(&local::path()?)?;
+    db.transaction(||data::prune(&db))
+}
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--init-local-db")) {
+        std::process::exit(
+            if prepare_local().is_ok() && state::profile() != "portable" {
+                0
+            } else {
+                1
+            },
+        );
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
+    let profile_result = prepare_local();
     let state = AppState::new();
     tracing::info!(
         data_dir = ?state.config.read().data_dir,
-        "thai-agentic เริ่มทำงาน"
+        "Vyn Agent เริ่มทำงาน"
     );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state)
+        .setup(move |app| {
+            let result = profile_result
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+                .and_then(|_| open_main_window(app));
+
+            if let Err(error) = result {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                tracing::error!(%error, "Vyn Agent could not open its window");
+                let handle = app.handle().clone();
+                app.dialog()
+                    .message(format!("เปิด Vyn Agent ไม่สำเร็จ\n\n{error}"))
+                    .title("Vyn Agent")
+                    .kind(MessageDialogKind::Error)
+                    .show(move |_| handle.exit(1));
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            observe::run_history,
+            observe::rate_run,
+            memory::memories,
+            data::manage_data,
+            local::load_local_data,
+            local::save_local_data,
             commands::ask,
             commands::stop_run,
             commands::get_models,
@@ -147,6 +239,9 @@ pub fn run() {
             commands::restore_checkpoint,
             commands::get_workspaces,
             commands::add_workspace,
+            commands::project_base,
+            commands::set_project_base,
+            commands::create_project,
             commands::remove_workspace,
             commands::list_tree,
             commands::create_dir,

@@ -5,6 +5,7 @@
 
 pub mod affect;
 pub mod affect_llm;
+pub mod budget;
 pub mod calc;
 pub mod checkpoint;
 pub mod compress;
@@ -14,8 +15,10 @@ pub mod exec;
 pub mod llm;
 pub mod playbook;
 pub mod prompt;
+mod review;
 pub mod sandbox;
 pub mod skills;
+mod task_manager;
 pub mod tools;
 
 use crate::config::Config;
@@ -102,6 +105,11 @@ pub struct RunOptions {
     pub delegated: Arc<parking_lot::Mutex<Vec<delegate::Delegated>>>,
     /// checkpoint ที่สร้างใน run นี้ (ไว้ผูกกับงานย่อย + ใช้ย้อนกลับในเฟส 2)
     pub checkpoints: Arc<parking_lot::Mutex<Vec<String>>>,
+    pub review: Option<Arc<parking_lot::Mutex<review::EditReview>>>,
+    pub written: Arc<parking_lot::Mutex<checkpoint::WrittenFiles>>,
+    /// แชร์เฉพาะ main และ sub ของรอบเดียวกัน จนกว่าจะตรวจงานเสร็จ
+    pub checkpoint_pins: Arc<parking_lot::Mutex<Vec<checkpoint::RunPin>>>,
+    pub budget: Arc<budget::TokenBudget>,
 }
 
 impl Default for RunOptions {
@@ -131,6 +139,10 @@ impl Default for RunOptions {
             worker_system: false,
             delegated: Arc::new(parking_lot::Mutex::new(Vec::new())),
             checkpoints: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            review: None,
+            written: Default::default(),
+            checkpoint_pins: Default::default(),
+            budget: Default::default(),
         }
     }
 }
@@ -154,31 +166,64 @@ impl Agent {
 }
 
 /// ตัดผล tool เก่าให้สั้นลง (token thrift) — เทียบ trimToolResults ใน JS
-fn trim_tool_results(messages: &mut [Value], keep: usize, trim_chars: usize) {
-    let idx: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.get("role").and_then(|v| v.as_str()) == Some("tool"))
-        .map(|(i, _)| i)
-        .collect();
-    let keep_from = idx.len().saturating_sub(keep);
-    for &i in idx.iter().take(keep_from) {
-        let content = messages[i]
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if content.chars().count() > trim_chars {
-            let short = content.chars().take(trim_chars).collect::<String>();
-            messages[i]["content"] = json!(format!("{short} …[trimmed to save context]"));
+fn trim_tool_results(messages: &mut [Value], tight: bool, trim_chars: usize) {
+    let is_tool = |m: &Value| m["role"] == "tool";
+    let Some(end) = messages.iter().rposition(is_tool) else { return };
+    let start = messages[..=end].iter().rposition(|m| !is_tool(m)).map_or(0, |i| i + 1);
+    let (older, latest) = messages.split_at_mut(start);
+    let mut recent = true;
+    for m in older.iter_mut().rev().filter(|m| is_tool(m)) {
+        let limit = if tight { 120 } else if recent { 600 } else { trim_chars };
+        recent = false;
+        let content = m["content"].as_str().unwrap_or_default();
+        if let Some(id) = latest[..=end-start].iter().rev()
+            .find(|t| t["content"] == m["content"]).and_then(|t| t["tool_call_id"].as_str()) {
+            let reference = format!("[same as tool_call_id={id}]");
+            if reference.len() < content.len() {
+                m["content"] = json!(reference);
+                continue;
+            }
+        }
+        let chars = content.chars().count();
+        if chars > limit {
+            let usable = limit.saturating_sub(11);
+            let tail = usable / 3;
+            let head: String = content.chars().take(usable - tail).collect();
+            let last: String = content.chars().skip(chars - tail).collect();
+            m["content"] = json!(format!("{head}…[trimmed]…{last}"));
         }
     }
+}
+
+fn budget_summary(opts: &RunOptions, steps: u32) -> String {
+    let totals = opts.budget.used();
+    let pending: Vec<_> = opts.delegated.lock().iter()
+        .filter(|d| d.status != delegate::VerifyStatus::Passed)
+        .map(|d| format!("{} ({})", d.id, d.status.label())).collect();
+    let remaining = if pending.is_empty() {
+        "ยังต้องตรวจผลงานหลัก".to_owned()
+    } else {
+        format!("งานที่ต้องตรวจต่อ {}", pending.join(", "))
+    };
+    format!("Stopped: token budget · หยุดหลัง {steps} ขั้นตอน ใช้ {} จาก {} โทเคน · {remaining} · เก็บไฟล์ที่แก้ไว้เพื่อให้ตรวจต่อ", totals.total(), opts.budget.limit)
 }
 
 // ---------------------------------------------------------------------
 // agent loop
 // ---------------------------------------------------------------------
 pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Result<String> {
+    let mut opts = opts;
+    let main_work = opts.depth == 0 && !opts.plan_mode && !opts.spec_mode;
+    if main_work && opts.mode == "code" {
+        let tracker = Arc::new(parking_lot::Mutex::new(review::EditReview::default()));
+        opts.review = Some(tracker.clone());
+        let sink = opts.on_run.take();
+        opts.on_run = Some(Arc::new(move |run| {
+            tracker.lock().record(&run.cmd, run.code);
+            if let Some(sink) = &sink { sink(run); }
+        }));
+    }
+    let _cleanup = task_manager::RunCleanup(&opts);
     // snapshot ค่าเริ่มต้น + ทับด้วยค่าของ run นี้ (model/key รายแชท → รันพร้อมกันได้
     // โดยไม่ต้องแตะ config กลาง ซึ่งเดิมถูกเขียนทับจนแชทหนึ่งไปแย่งโมเดลของอีกแชท)
     let mut cfg = agent.config.read().clone();
@@ -351,7 +396,11 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     };
 
     // ---- system prompt (orchestrator เท่านั้นที่ได้ playbook/evals/AGENTS.md) ----
-    let (system, sys_logs) = build_system(
+    if !opts.delegate {
+        tools.retain(|t| !matches!(t.pointer("/function/name").and_then(Value::as_str),
+            Some("research_subagent" | "task_verify")));
+    }
+    let (mut system, sys_logs) = build_system(
         agent,
         &task_text,
         &opts,
@@ -361,6 +410,11 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         tone_block.as_deref(),
         skill_catalog.as_deref(),
     );
+    if main_work {
+        system.push('\n');
+        system.push_str(review::GOAL);
+    }
+    let mut prompted = false;
     for l in sys_logs {
         log(l);
     }
@@ -388,10 +442,10 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         ));
     }
 
-    let specs_tok = est_tok(&serde_json::to_string(&tools).unwrap_or_default());
+    let mut specs_tok = est_tok(&serde_json::to_string(&tools).unwrap_or_default());
 
     // ---- สถานะของ run (ใช้เรียนรู้หลังจบ) ----
-    let mut tok_total = 0u64;
+
     let mut errors: Vec<String> = Vec::new();
     let mut tools_used: HashMap<String, u32> = HashMap::new();
     let mut cache: HashMap<String, String> = HashMap::new();
@@ -399,11 +453,12 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let mut call_counts: HashMap<String, u32> = HashMap::new();
     let mut steps_used = 0u32;
     let outcome: Option<&'static str>;
-    let run_id = format!(
-        "{:x}{}",
-        playbook::now_ms(),
-        (playbook::now_ms() % 36_000_000)
-    );
+    let run_id = format!("{:x}-{:016x}", playbook::now_ms(), rand::random::<u64>());
+    if opts.depth > 0 {
+        opts.checkpoint_pins
+            .lock()
+            .push(checkpoint::RunPin::new(&agent.store, &run_id));
+    }
     let live_specs = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
     // รอบ #15: จำนวนครั้งที่ gate บังคับให้ตรวจงานที่มอบหมด (กันวนไม่จบ)
     let mut gate_hits: u32 = 0;
@@ -411,27 +466,24 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let mut replan_hits: u32 = 0;
 
     for step in 1..=opts.max_steps {
+        trim_tool_results(&mut messages, opts.budget.trim_more(), cfg.trim_old_tool_chars);
+        let msgs_json = serde_json::to_string(&messages).unwrap_or_default();
+        let estimated = specs_tok.saturating_add(est_tok(&msgs_json));
+        let Some(reservation) = opts.budget.reserve(estimated, opts.depth > 0, &opts.signal).await else {
+            break;
+        };
         steps_used = step as u32;
         if !opts.no_banner {
             log(format!("── step {step} ───────────────────────────────"));
         }
-
-        trim_tool_results(
-            &mut messages,
-            cfg.keep_tool_results,
-            cfg.trim_old_tool_chars,
-        );
-
-        let msgs_json = serde_json::to_string(&messages).unwrap_or_default();
-        let in_tok = specs_tok + est_tok(&msgs_json);
-        log(format!("  ⛁ ~{in_tok} tok in"));
-        tok_total += in_tok;
-
         let mut body = json!({
             "model": cfg.model,
             "messages": messages,
             "tools": tools,
         });
+        if let Some(max_tokens) = reservation.max_tokens {
+            body["max_tokens"] = json!(max_tokens);
+        }
         if let Some(t) = opts.temp {
             body["temperature"] = json!(t);
         }
@@ -452,6 +504,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 .await;
             match r {
                 Ok(m) => m,
+                Err(_) if opts.signal.load(Ordering::Relaxed) || opts.budget.stopped() => break,
                 Err(_e) => {
                     // stream พัง → ลองแบบไม่ stream ก่อนยอมแพ้
                     let emit4 = emit.clone();
@@ -480,7 +533,6 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                                 steps_used,
                                 &tools_used,
                                 &errors,
-                                tok_total,
                                 outcome.unwrap(),
                                 &emit,
                             )
@@ -492,18 +544,16 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             }
         };
 
-        let out_tok = msg
-            .usage
-            .map(|u| u.completion_tokens)
-            .filter(|t| *t > 0)
-            .unwrap_or_else(|| {
-                est_tok(&msg.content)
-                    + est_tok(&serde_json::to_string(&msg.tool_calls).unwrap_or_default())
-            });
-        log(format!("  ⛁ ~{out_tok} tok out"));
-        tok_total += out_tok;
+        let (in_tok, out_tok) = reservation.settle(&msg);
+        let in_mark = if msg.usage.and_then(|u| u.prompt_tokens).is_some() { "" } else { "~" };
+        let out_mark = if msg.usage.and_then(|u| u.completion_tokens).is_some() { "" } else { "~" };
+        log(format!("  ⛁ {in_mark}{in_tok} tok in"));
+        log(format!("  ⛁ {out_mark}{out_tok} tok out"));
+        if opts.budget.stopped() || opts.signal.load(Ordering::Relaxed) {
+            emit(AgentEvent::AnswerReset);
+            break;
+        }
 
-        // เก็บเฉพาะ field ที่ API ต้องการ
         let mut assistant = json!({ "role": "assistant", "content": msg.content });
         if !msg.tool_calls.is_empty() {
             let tcs: Vec<Value> = msg
@@ -533,6 +583,18 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                     .join(", ")
             ));
 
+            if main_work {
+                if step == 1 {
+                    if let Some(goal) = msg.content.trim().strip_prefix("🎯 ")
+                        .filter(|s| !s.contains(['\n', '\r']) && s.chars().count() <= 160) {
+                        log(format!("◈ goal {}", playbook::scrub_secrets(goal)));
+                    }
+                }
+                if let Some((_, label)) = review::PHASES.iter().find(|(name, _)|
+                    msg.tool_calls.iter().any(|tc| tc.function.name == *name)) {
+                    log(format!("◈ phase {label}"));
+                }
+            }
             let results = run_tool_calls(
                 agent,
                 &cfg,
@@ -548,6 +610,14 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             )
             .await;
 
+            if opts.budget.stopped() || opts.signal.load(Ordering::Relaxed) {
+                break;
+            }
+            if main_work {
+                if let Some(status) = opts.review.as_ref().and_then(|r| r.lock().finish_batch()) {
+                    log(format!("◈ check {status}"));
+                }
+            }
             for r in &results {
                 messages.push(json!({
                     "role": "tool",
@@ -557,6 +627,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             }
             // live-spec: tool ที่เพิ่งสร้างสำเร็จ → ใช้ได้ทันทีใน run เดียวกัน
             let fresh = live_specs.lock().clone();
+            let old_count = tools.len();
             for spec in fresh {
                 if !tools
                     .iter()
@@ -566,6 +637,9 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 }
             }
 
+            if tools.len() != old_count {
+                specs_tok = est_tok(&serde_json::to_string(&tools).unwrap_or_default());
+            }
             // ---- โหมดแผน/สเปก: บันทึกแผนเสร็จ → จบรอบที่นี้ รอผู้ใช้อนุมัติ ----
             // (ไม่ให้โมเดลกิน step ต่อจนชน maxSteps แล้วตอบว่า "Stopped: reached max steps")
             if opts.plan_mode || opts.spec_mode {
@@ -587,7 +661,6 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                     } else {
                         "answered-with-errors"
                     });
-                    log(format!("  ⛁ session total ~{tok_total} tok"));
                     finalize(
                         agent,
                         &opts,
@@ -597,7 +670,6 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                         steps_used,
                         &tools_used,
                         &errors,
-                        tok_total,
                         outcome.unwrap(),
                         &emit,
                     )
@@ -639,6 +711,8 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 for d in list.iter_mut() {
                     if d.is_open() {
                         d.status = delegate::VerifyStatus::Escalated;
+                        d.lease.take();
+                        task_manager::log(&emit, &d.id, d.status);
                     }
                 }
             }
@@ -674,16 +748,27 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             continue; // ไม่จบรอบ — ต้องระบุแผนใหม่ก่อน
         }
 
+        let gap = if main_work { opts.review.as_ref().and_then(|r| r.lock().gap()) } else { None };
+        if let Some(reason) = gap {
+            if !prompted && step < opts.max_steps && opts.trusted
+                && tools.iter().any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("run_command")) {
+                prompted = true;
+                emit(AgentEvent::AnswerReset);
+                log("◈ phase กำลังทบทวนผลตรวจและสิ่งที่ยังขาด".into());
+                messages.push(json!({"role":"user", "content":review::RETRY}));
+                continue;
+            }
+            log(format!("◈ check {reason}"));
+        }
         // ---- โมเดลตอบจบ ----
         if !opts.no_banner {
             log("══════════ FINAL ANSWER ══════════".to_string());
         }
-        outcome = Some(if errors.is_empty() {
+        outcome = Some(if errors.is_empty() && gap.is_none() {
             "ok"
         } else {
             "answered-with-errors"
         });
-        log(format!("  ⛁ session total ~{tok_total} tok"));
 
         finalize(
             agent,
@@ -694,23 +779,29 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             steps_used,
             &tools_used,
             &errors,
-            tok_total,
             outcome.unwrap(),
             &emit,
         )
         .await;
 
-        return Ok(msg.content);
+        return Ok(match gap {
+            Some(reason) => format!("ข้อจำกัดในการตรวจงาน — {reason}\n\n{}", msg.content),
+            None => msg.content,
+        });
     }
 
-    // ---- ครบ maxSteps ----
-    let stop_msg = format!("Stopped: reached max steps ({}).", opts.max_steps);
-    log(format!(
-        "  Reached maxSteps ({}) — stopping to avoid runaway loop.",
-        opts.max_steps
-    ));
-    outcome = Some("maxsteps");
-    log(format!("  ⛁ session total ~{tok_total} tok"));
+    let stopped = opts.signal.load(Ordering::Relaxed);
+    let stop_msg = if stopped {
+        outcome = Some("stopped");
+        "Stopped: cancelled.".to_string()
+    } else if opts.budget.stopped() {
+        outcome = Some("budget");
+        budget_summary(&opts, steps_used)
+    } else {
+        outcome = Some("maxsteps");
+        format!("Stopped: reached max steps ({}).", opts.max_steps)
+    };
+    log(stop_msg.clone());
     finalize(
         agent,
         &opts,
@@ -720,11 +811,13 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         steps_used,
         &tools_used,
         &errors,
-        tok_total,
         outcome.unwrap(),
         &emit,
     )
     .await;
+    if stopped || (opts.depth > 0 && opts.budget.stopped()) {
+        return Err(AppError::msg(stop_msg));
+    }
     Ok(stop_msg)
 }
 
@@ -748,22 +841,24 @@ fn build_system(
         } else {
             prompt::SYSTEM_PROMPT.to_string()
         };
-        return (p, Vec::new());
+        let scope = opts.scope.as_deref().unwrap_or_default();
+        return (format!("{p}\nWRITE_SCOPE: {}", json!(scope)), Vec::new());
     }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     // ย้าย state แบบ global (เดิม) เข้า scope ของโปรเจคนี้ — ครั้งเดียวทั้งระบบ
     agent.store.migrate_legacy_scope_state(root);
-    let memory_keys: Vec<String> = agent
+    let _=crate::memory::import_once(&agent.store,root);
+    let memory_keys: Vec<String> = if agent.store.db().ok().flatten().is_some(){Vec::new()}else{agent
         .store
         .load_memory_for(root)
         .iter()
         .map(|m| m.key.clone())
-        .collect();
+        .collect()};
     let pb = playbook::load_playbook_for_task(&agent.store, root, user_task);
     let ev = evals::load_evals_for_task(&agent.store, root, user_task);
     let ag = agent.store.read_agents_rules_for(root);
 
-    prompt::build_system_prompt(
+    let (mut prompt,meta)=prompt::build_system_prompt(
         &opts.mode,
         opts.trusted,
         opts.plan_mode,
@@ -787,7 +882,9 @@ fn build_system(
         tone_block,
         skill_catalog,
         opts.delegate,
-    )
+    );
+    prompt.push_str(&crate::memory::context(&agent.store,Some(root),user_task));
+    (prompt,meta)
 }
 
 // ---------------------------------------------------------------------
@@ -833,6 +930,11 @@ async fn run_tool_calls(
     emit: &EventSink,
     run_id: &str,
 ) -> Vec<ToolResult> {
+    static WORKER_TOOLS: once_cell::sync::Lazy<Vec<String>> = once_cell::sync::Lazy::new(|| {
+        tools::subagent_specs().iter().filter_map(|spec| {
+            spec.pointer("/function/name")?.as_str().map(str::to_owned)
+        }).collect()
+    });
     let root = opts
         .root
         .clone()
@@ -897,6 +999,7 @@ async fn run_tool_calls(
             on_plan: opts.on_plan.clone(),
             live_specs: live_specs.clone(),
             scope: opts.scope.clone(),
+            written: opts.written.clone(),
         };
 
         let name = tc.function.name.clone();
@@ -906,12 +1009,23 @@ async fn run_tool_calls(
         let ckpts = ckpts.clone();
 
         futs.push(async move {
+            let start=std::time::Instant::now();
+            let label=name.clone();
+            let hit=cached.is_some();
+            let outcome:Option<ToolResult>=async move {
+            if ctx.depth > 0 && !WORKER_TOOLS.contains(&name) {
+                return Some(ToolResult {
+                    id,
+                    result: format!("Error: tool {name} is not available to sub-agents"),
+                    warn: String::new(),
+                });
+            }
             let result = match cached {
                 Some(hit) => hit,
                 None => {
                     // ---- รอบ #15: มอบงานย่อย / ปิดงานย่อย ----
                     if name == "research_subagent" {
-                        let r = match delegate_tasks(agent, &args, opts, &emit2).await {
+                        let r = match delegate_tasks(agent, &args, opts, &emit2, &run_id).await {
                             Ok(txt) => txt,
                             Err(e) => {
                                 let m = format!("Error: {e}");
@@ -933,20 +1047,54 @@ async fn run_tool_calls(
                             warn: String::new(),
                         });
                     }
-                    // Tier 1: snapshot ก่อนแตะไฟล์ (ห้ามทำให้ run พัง — error ถูกกลืนไว้)
-                    if let Some(rec) =
-                        checkpoint::checkpoint_before(&ctx.store, &name, &args, &ctx.root, &run_id)
-                    {
-                        // รอบ #15: เก็บ id ไว้ผูกกับงานย่อย (หลักฐาน + ย้อนกลับได้)
-                        ckpts.lock().push(rec.id.clone());
+                    // ให้ main จองไฟล์ระหว่าง snapshot และ write ด้วย เพื่อไม่ชน sub ในแชทอื่น
+                    let mut args = args;
+                    let mut _write_guard = None;
+                    if matches!(name.as_str(), "file_write" | "file_edit") {
+                        let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+                        let reservation = task_manager::relative(path).and_then(|rel| {
+                            if ctx.depth == 0 {
+                                _write_guard = Some(task_manager::Lease::main_write(&ctx.root, &run_id, &rel)?);
+                            } else if !delegate::check_scope(&rel, ctx.scope.as_deref().unwrap_or_default()) {
+                                return Err(AppError::msg(format!("scope violation: {rel} is outside the delegated scope")));
+                            }
+                            Ok(rel)
+                        });
+                        match reservation {
+                            Ok(rel) => args["path"] = json!(rel),
+                            Err(e) => return Some(ToolResult {
+                                id, result: format!("Error: {e}"), warn: String::new(),
+                            }),
+                        }
+                    }
+                    let rec = checkpoint::checkpoint_before(
+                        &ctx.store, &name, &args, &ctx.root, &run_id,
+                    );
+                    if let Some(rec) = &rec {
                         emit2(AgentEvent::Log(format!(
                             "  🔒 checkpoint ({} file{}) ก่อน {name}",
                             rec.files.len(),
                             if rec.files.len() > 1 { "s" } else { "" }
                         )));
+                    } else if ctx.depth > 0
+                        && matches!(name.as_str(), "file_edit" | "file_write")
+                        && !crate::config::checkpoints_off()
+                    {
+                        return Some(ToolResult {
+                            id,
+                            result: format!("Error: ไม่สามารถสร้าง checkpoint ก่อน {name} จึงงดแก้ไฟล์"),
+                            warn: String::new(),
+                        });
                     }
                     match exec::run_tool(&name, &args, &ctx).await {
                         Ok(r) => {
+                            if matches!(name.as_str(), "file_edit" | "file_write") {
+                                if let Some(review) = &opts.review { review.lock().changed = true; }
+                            }
+                            // ไม่ผูก checkpoint ของการเขียนที่ถูกปฏิเสธกับงานนี้
+                            if let Some(rec) = rec {
+                                ckpts.lock().push(rec.id);
+                            }
                             // ---- STREAMING TOOL-OUTPUT: ส่งผล tool ออกไปทีละตัวทันที ----
                             // ผู้ใช้เห็นผลลัพธ์ของแต่ละ tool ขณะที่ยังรันอยู่ ไม่ต้องรอจนจบ
                             if !r.trim().is_empty() {
@@ -974,6 +1122,11 @@ async fn run_tool_calls(
                 String::new()
             };
             Some(ToolResult { id, result, warn })
+            }.await;
+            let failed = outcome.as_ref().map_or(true, |v| v.result.starts_with("Error:") || (v.result.starts_with("### SANDBOX RUN") && v.result.lines().nth(1).is_some_and(|line| line != "exit 0")));
+            if failed {crate::observe::error("tool");}
+            crate::observe::event("tool",&label,if failed{"failed"}else if hit{"cached"}else{"ok"},start.elapsed().as_millis() as u64,Value::Null);
+            outcome
         });
     }
 
@@ -1032,7 +1185,6 @@ async fn finalize(
     steps: u32,
     tools_used: &HashMap<String, u32>,
     errors: &[String],
-    tok: u64,
     outcome: &str,
     emit: &EventSink,
 ) {
@@ -1040,6 +1192,12 @@ async fn finalize(
         return;
     }
 
+    let usage = opts.budget.used();
+    let tok = usage.total();
+    let mark = if usage.estimated { "~" } else { "" };
+    emit(AgentEvent::Log(format!("  ⛁ session total {mark}{tok} tok")));
+    emit(AgentEvent::Log(format!("⛁ usage main={} sub={} total={tok} budget={}",
+        usage.main, usage.sub, opts.budget.limit)));
     // event log (append-only)
     let ev = crate::state::RunEvent {
         run_id: run_id.to_string(),
@@ -1050,10 +1208,19 @@ async fn finalize(
         outcome: outcome.to_string(),
         errors: errors.to_vec(),
         tok,
+        own_tok: usage.main,
+        child_tok: usage.sub,
+        input_tok: usage.input,
+        output_tok: usage.output,
+        token_budget: opts.budget.limit,
+        estimated: usage.estimated,
         model: cfg.model.clone(),
     };
     let _ = agent.store.append_event(&ev);
     agent.store.trim_events(playbook::EVENTS_CAP);
+    if matches!(outcome, "stopped" | "budget") {
+        return;
+    }
 
     // circuit 1: reflect (เฉพาะ run ที่มี error) — 1 LLM call
     // ⚠️ กฎที่เรียนรู้ → scope ของโปรเจคที่กำลังรันเท่านั้น (รอบ #13)
@@ -1064,6 +1231,7 @@ async fn finalize(
     if !errors.is_empty() {
         let reflect = reflect_on_run(agent, cfg, user_task, errors, opts, &root).await;
         if let Some((bumped, rule)) = reflect {
+            let _=crate::memory::remember(&agent.store,&root,"lesson",&rule.tag,&rule.rule);
             emit(AgentEvent::Log(format!(
                 "  📓 playbook {}: {}",
                 if bumped { "⬆ bump" } else { "➕ new rule" },
@@ -1182,15 +1350,15 @@ async fn eval_on_run(
 // ---------------------------------------------------------------------
 /// เรียก sub-agent ทำงานย่อยหนึ่งชิ้น (context สะอาด · ไม่มีประวัติแชท)
 /// - system prompt = prompt คู่งาน (research + กฎจบงาน)
-/// - tool = ชุดย่อย (มี file_edit · ไม่มี run_command / task_verify / file_write)
+/// - tool = ชุดย่อย (มี file_edit / file_write · ไม่มี run_command / task_verify)
 /// - scope = ไฟล์ที่ main อนุญาตให้แตะ
-/// - คืน (รายงาน, checkpoint ids ของไฟล์ที่ sub แก้)
+/// - คืน (รายงาน, checkpoint ids ของไฟล์ที่ sub แก้, ลายนิ้วมือไฟล์หลังเขียน)
 pub async fn run_subagent(
     agent: &Agent,
     task: &delegate::SubTask,
     opts: &RunOptions,
     emit: &EventSink,
-) -> Result<(String, Vec<String>)> {
+) -> Result<(String, Vec<String>, checkpoint::WrittenFiles)> {
     if opts.depth + 1 > MAX_SUBAGENT_DEPTH {
         return Err(AppError::msg(
             "Depth limit reached: this agent cannot spawn further sub-agents",
@@ -1225,20 +1393,22 @@ pub async fn run_subagent(
         api_key: opts.api_key.clone(),
         emit: emit.clone(),
         root: opts.root.clone(),
-        scope: if task.scope.is_empty() {
-            None
-        } else {
-            Some(task.scope.clone())
-        },
+        // Some([]) = อ่านได้อย่างเดียว ส่วน None สงวนไว้ให้ main
+        scope: Some(task.scope.clone()),
         worker_system: true,
+        review: opts.review.clone(),
         checkpoints: sub_ckpts.clone(),
+        checkpoint_pins: opts.checkpoint_pins.clone(),
+        budget: opts.budget.clone(),
         ..Default::default()
     };
     sub_opts.mode = "research".to_string();
 
+    let written = sub_opts.written.clone();
     let report = agent_loop(agent, &sub_prompt, sub_opts).await?;
     let ckpts = sub_ckpts.lock().clone();
-    Ok((report, ckpts))
+    let written = written.lock().clone();
+    Ok((report, ckpts, written))
 }
 
 /// ไฟล์ที่ถูกแก้ (จาก checkpoint) → หลักฐานว่า sub แตะอะไรบ้าง
@@ -1266,6 +1436,7 @@ async fn delegate_tasks(
     args: &Value,
     opts: &RunOptions,
     emit: &EventSink,
+    owner: &str,
 ) -> Result<String> {
     if !opts.delegate {
         return Err(AppError::msg(
@@ -1277,59 +1448,12 @@ async fn delegate_tasks(
         .clone()
         .unwrap_or_else(|| agent.config.read().data_dir.clone());
 
-    // ---- เตรียมงานย่อย + ตรวจกฎ (cap จำนวนงาน · retry · scope ซ้ำ) ----
-    let (task, is_retry) = {
-        let list = opts.delegated.lock();
-        let fallback = format!("d{}", list.len() + 1);
-        let task = delegate::SubTask::from_args(args, &fallback);
-        let existing = list.iter().find(|d| d.id == task.id);
-        match existing {
-            Some(d) => {
-                if d.retries >= delegate::MAX_RETRIES {
-                    return Err(AppError::msg(format!(
-                        "task {} หมดโควตาสั่งซ้ำแล้ว — ให้ตรวจด้วย task_verify หรือ escalate แทน",
-                        task.id
-                    )));
-                }
-                (task, true)
-            }
-            None => {
-                if list.len() >= delegate::MAX_TASKS_PER_ROUND {
-                    return Err(AppError::msg(format!(
-                        "มอบงานย่อยได้ไม่เกิน {} ชิ้นต่อรอบ — ปิดงานที่ค้างก่อน",
-                        delegate::MAX_TASKS_PER_ROUND
-                    )));
-                }
-                (task, false)
-            }
-        }
-    };
-
-    if task.brief.trim().is_empty() {
-        return Err(AppError::msg("Missing required argument: brief"));
+    if !opts.budget.can_delegate() {
+        return Err(AppError::msg("ใช้โทเคนถึง 80% แล้ว งดมอบงานใหม่ ให้ตรวจงานค้างด้วย task_verify"));
     }
-
-    // เตือนเมื่อ scope ซ้ำกับงานย่อยอื่น (กฎ: ห้ามให้ 2 งานแตะไฟล์เดียวกัน)
-    {
-        let list = opts.delegated.lock();
-        for d in list.iter() {
-            if d.id == task.id {
-                continue;
-            }
-            let overlap = d.scope.iter().any(|s| {
-                task.scope
-                    .iter()
-                    .any(|t| delegate::check_scope(s, std::slice::from_ref(t)))
-            });
-            if overlap {
-                emit(AgentEvent::Log(format!(
-                    "  ⚠️ scope ซ้ำกับงาน {} ({}) — ควรแยกไฟล์กัน",
-                    d.id,
-                    d.scope.join(", ")
-                )));
-            }
-        }
-    }
+    let mut job = task_manager::Job::reserve(opts, args)?;
+    let lease = job.start(&root, owner, emit).await?;
+    let task = &job.task;
 
     emit(AgentEvent::Log(delegate::log_delegated(
         &task.id,
@@ -1338,12 +1462,24 @@ async fn delegate_tasks(
     )));
 
     // ---- สั่ง sub-agent ----
-    let (report, ckpts) = run_subagent(agent, &task, opts, emit).await?;
+    let child=crate::observe::token(&task.id)[..12].to_owned();
+    let clock=std::time::Instant::now();
+    let result=crate::observe::CHILD.scope(child.clone(),run_subagent(agent, task, opts, emit)).await;
+    let stopped=opts.signal.load(Ordering::Relaxed)||opts.budget.stopped();
+    if result.is_err()&&!stopped{crate::observe::error("subagent");}
+    crate::observe::event("subagent",&child,if stopped{"stopped"}else if result.is_err(){"failed"}else{"completed"},clock.elapsed().as_millis() as u64,Value::Null);
+    let (report, ckpts, written) = result
+        .map_err(|e| AppError::msg(format!("task {} escalated: {e}; ตรวจไฟล์ก่อนแก้ต่อ", task.id)))?;
+    if opts.signal.load(Ordering::Relaxed) || opts.budget.stopped() {
+        return Err(AppError::msg(format!("task {} cancelled, escalated", task.id)));
+    }
+    task_manager::log(emit, &task.id, delegate::VerifyStatus::Verifying);
 
     // ---- ชั้นเครื่องตรวจก่อน (ไม่กินโทเคนของ main) ----
     let checks = task.machine_checks();
     let semantic = task.semantic_checks();
     let (passed, failed) = delegate::run_machine_check(&root, &checks);
+    if !checks.is_empty(){crate::observe::event("verification",&child,if failed.is_empty(){"passed"}else{"failed"},0,json!({"source":"machine","passed":passed.len(),"failed":failed.len()}));}
     if !passed.is_empty() {
         emit(AgentEvent::Log(delegate::log_machine_pass(&task.id, &passed)));
     }
@@ -1355,42 +1491,15 @@ async fn delegate_tasks(
     let status = if !checks.is_empty() && failed.is_empty() && semantic.is_empty() {
         delegate::VerifyStatus::Passed
     } else {
-        delegate::VerifyStatus::Open
+        delegate::VerifyStatus::Verifying
     };
 
     let changes = changed_files(&agent.store, &ckpts);
 
-    // ---- อัปเดตสถานะงานย่อยในรอบนี้ ----
-    {
-        let mut list = opts.delegated.lock();
-        match list.iter_mut().find(|d| d.id == task.id) {
-            Some(d) => {
-                d.goal = task.goal.clone();
-                d.brief = task.brief.clone();
-                d.scope = task.scope.clone();
-                d.accept = task.accept.clone();
-                d.status = status;
-                d.summary = exec::truncate(&report, 1200);
-                // รอบ #17: เก็บ checkpoint ทุกอันของงานนี้ (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
-                d.ckpt_ids = ckpts.clone();
-                if d.checkpoint.is_none() {
-                    d.checkpoint = ckpts.first().cloned();
-                }
-                if is_retry {
-                    d.retries += 1;
-                }
-            }
-            None => {
-                let mut d = delegate::Delegated::new(&task.id, task.accept.clone(), task.scope.clone());
-                d.goal = task.goal.clone();
-                d.brief = task.brief.clone();
-                d.status = status;
-                d.summary = exec::truncate(&report, 1200);
-                d.ckpt_ids = ckpts.clone();
-                d.checkpoint = ckpts.first().cloned();
-                list.push(d);
-            }
-        }
+    job.finish(lease, status, &report, ckpts, written);
+    let task = &job.task;
+    if status == delegate::VerifyStatus::Passed {
+        task_manager::log(emit, &task.id, status);
     }
 
     // ---- รายงานกลับให้ main ----
@@ -1471,6 +1580,16 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
     let Some(d) = list.iter_mut().find(|d| d.id == id) else {
         return format!("Error: ไม่พบงานย่อย id={id}");
     };
+    if d.rollback_blocked {
+        return format!("Error: งาน {id} ย้อนกลับไม่ครบ → escalate ห้าม retry");
+    }
+
+    let escalating = matches!(result.as_str(), "escalate" | "escalated");
+    if d.status != delegate::VerifyStatus::Verifying
+        && !(d.status == delegate::VerifyStatus::Reverted && escalating)
+    {
+        return format!("Error: task {id} อยู่ในสถานะ {} ตรวจซ้ำไม่ได้", d.status.label());
+    }
 
     let detail = if reason.is_empty() {
         String::new()
@@ -1483,9 +1602,13 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
         format!(" · evidence: {}", evidence.join(", "))
     };
 
+    let verdict=match result.as_str(){"pass"|"passed"|"ok"=>Some("passed"),"fail"|"failed"=>Some("failed"),"escalate"|"escalated"=>Some("escalated"),_=>None};
+    if let Some(v)=verdict{crate::observe::event("verification",&crate::observe::token(&id)[..12],v,0,json!({"source":"main"}));}
     match result.as_str() {
         "pass" | "passed" | "ok" => {
             d.status = delegate::VerifyStatus::Passed;
+            d.lease.take();
+            task_manager::log(emit, &d.id, d.status);
             emit(AgentEvent::Log(format!(
                 "✅ verify {} ผ่าน (main ตรวจเอง){detail}",
                 d.id
@@ -1494,7 +1617,34 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
         }
         "fail" | "failed" => {
             // รอบ #17: ย้อนกลับไฟล์ที่งานนี้แตะ (ก่อนสั่งใหม่) → งานพังไม่ค้างในโปรเจกต์
-            let reverted = checkpoint::restore_many(store, &d.ckpt_ids);
+            d.status = delegate::VerifyStatus::Reverting;
+            task_manager::log(emit, &d.id, d.status);
+            let rollback = d.written.verify(d.ckpt_ids.len())
+                .and_then(|()| checkpoint::restore_many(store, &d.ckpt_ids));
+            let reverted = match rollback {
+                Ok(files) => files,
+                Err(e) => {
+                    d.status = delegate::VerifyStatus::Escalated;
+                    d.rollback_blocked = true;
+                    d.lease.take();
+                    task_manager::log(emit, &d.id, d.status);
+                    let note = format!(
+                        "งาน {} ย้อนกลับไม่ครบ ({e}) → escalate: หยุด retry และตรวจไฟล์ก่อนแก้ต่อ",
+                        d.id
+                    );
+                    emit(AgentEvent::Log(note.clone()));
+                    return note;
+                }
+            };
+            d.lease.take();
+            if !reverted.is_empty() {
+                if let Some(review) = &opts.review { review.lock().changed = true; }
+            }
+            d.status = delegate::VerifyStatus::Reverted;
+            task_manager::log(emit, &d.id, d.status);
+            d.ckpt_ids.clear();
+            d.written = Default::default();
+            d.checkpoint = None;
             let revert_note = if reverted.is_empty() {
                 emit(AgentEvent::Log(format!(
                     "↩️ verify {} ไม่ผ่าน → ไม่มี checkpoint ให้ย้อนกลับ (ต้องแก้เอง){detail}",
@@ -1511,7 +1661,6 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
                 format!("ย้อนกลับแล้ว {} ไฟล์: {}", reverted.len(), reverted.join(", "))
             };
             if d.retries < delegate::MAX_RETRIES {
-                d.status = delegate::VerifyStatus::Open;
                 emit(AgentEvent::Log(format!(
                     "⚠️ verify {} ไม่ผ่าน (main ตรวจเอง){detail} → สั่งใหม่ได้อีก {} ครั้ง",
                     d.id,
@@ -1524,6 +1673,7 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
                 )
             } else {
                 d.status = delegate::VerifyStatus::Escalated;
+                task_manager::log(emit, &d.id, d.status);
                 emit(AgentEvent::Log(format!(
                     "🚨 verify {} ไม่ผ่านและหมดโควตา retry{detail} → escalate",
                     d.id
@@ -1536,6 +1686,8 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
         }
         "escalate" | "escalated" => {
             d.status = delegate::VerifyStatus::Escalated;
+            d.lease.take();
+            task_manager::log(emit, &d.id, d.status);
             emit(AgentEvent::Log(format!(
                 "🚨 verify {} escalate{detail} → main ต้องปรับแผน",
                 d.id
@@ -1577,16 +1729,73 @@ mod tests {
     fn trims_old_tool_results_only() {
         let mut msgs = vec![
             json!({"role":"tool","content":"x".repeat(500)}),
+            json!({"role":"assistant","content":"tool batch"}),
             json!({"role":"tool","content":"y".repeat(500)}),
             json!({"role":"tool","content":"z".repeat(500)}),
             json!({"role":"user","content":"hello"}),
         ];
-        trim_tool_results(&mut msgs, 2, 300);
-        // ผลเก่าสุด (index 0) ถูกตัด, อีก 2 ตัวหลังเต็ม
+        trim_tool_results(&mut msgs, false, 300);
+        // ผลก่อนหน้าตัดเพิ่มเมื่อใช้งบถึง 60% แต่ batch ล่าสุดยังครบ
+        assert_eq!(msgs[0]["content"].as_str().unwrap().len(), 500);
+        trim_tool_results(&mut msgs, true, 300);
         assert!(msgs[0]["content"].as_str().unwrap().contains("trimmed"));
-        assert_eq!(msgs[1]["content"].as_str().unwrap().len(), 500);
+        assert_eq!(msgs[3]["content"].as_str().unwrap().len(), 500);
         assert_eq!(msgs[2]["content"].as_str().unwrap().len(), 500);
-        assert_eq!(msgs[3]["content"].as_str().unwrap(), "hello");
+        assert_eq!(msgs[4]["content"].as_str().unwrap(), "hello");
+    }
+
+    #[test]
+    fn trim_keeps_whole_latest_batch_and_references_duplicates() {
+        let long = "ก".repeat(900);
+        let mut messages = vec![
+            json!({"role":"tool", "content":long}),
+            json!({"role":"tool", "content":"ก่อน".repeat(300)}),
+            json!({"role":"tool", "content":format!("start{long}end")}),
+            json!({"role":"assistant", "content":"batch"}),
+            json!({"role":"tool", "content":long, "tool_call_id":"latest"}),
+            json!({"role":"tool", "content":"b".repeat(900)}),
+            json!({"role":"tool", "content":"c".repeat(900)}),
+        ];
+        let last = messages[4..].to_vec();
+        trim_tool_results(&mut messages, false, 200);
+        assert!(messages[0]["content"].as_str().unwrap().contains("latest"));
+        assert_eq!(messages[1]["content"].as_str().unwrap().chars().count(), 200);
+        let recent = messages[2]["content"].as_str().unwrap();
+        assert_eq!(recent.chars().count(), 600);
+        assert!(recent.starts_with("start") && recent.ends_with("end"));
+        assert_eq!(messages[4..], last);
+        trim_tool_results(&mut messages, true, 200);
+        assert_eq!(messages[2]["content"].as_str().unwrap().chars().count(), 120);
+        assert_eq!(messages[4..], last);
+    }
+
+    #[tokio::test]
+    async fn insufficient_budget_stops_before_first_call_and_reports_pending_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let cfg = Config { base_url: "disabled".into(), data_dir: store.dir.clone(), ..Default::default() };
+        let agent = Agent::new(Arc::new(RwLock::new(cfg)), store);
+        let logs = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = logs.clone();
+        let opts = RunOptions {
+            budget: Arc::new(budget::TokenBudget::new(1)),
+            emit: Arc::new(move |event| {
+                if let AgentEvent::Log(line) = event { sink.lock().push(line); }
+            }),
+            ..Default::default()
+        };
+        opts.delegated.lock().push(delegate::Delegated::new("unfinished", vec![], vec![]));
+        let answer = agent_loop(&agent, "check", opts).await.unwrap();
+        assert!(answer.starts_with("Stopped: token budget") && answer.contains("unfinished"));
+        assert!(logs.lock().iter().any(|s| s == "⛁ usage main=0 sub=0 total=0 budget=1"));
+        let events = agent.store.load_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].outcome, "budget");
+        assert_eq!(events[0].steps, 0);
+        let event = json!(events[0]);
+        assert_eq!(event["tokenBudget"], 1);
+        assert_eq!(event["inputTok"], 0);
+        assert_eq!(event["outputTok"], 0);
     }
 
     // ---- รอบ #15: delegation lifecycle ----
@@ -1595,7 +1804,7 @@ mod tests {
     fn delegated_task_lifecycle() {
         let mut d =
             delegate::Delegated::new("t1", vec!["file:a.rs exists".into()], vec!["a.rs".into()]);
-        assert_eq!(d.status, delegate::VerifyStatus::Open);
+        assert_eq!(d.status, delegate::VerifyStatus::Verifying);
         assert!(d.is_open());
         d.status = delegate::VerifyStatus::Passed;
         assert_eq!(d.status, delegate::VerifyStatus::Passed);
@@ -1606,8 +1815,7 @@ mod tests {
     #[test]
     fn task_verify_updates_status() {
         let opts = RunOptions::default();
-        let mut d = delegate::Delegated::new("t1", vec![], vec![]);
-        opts.delegated.lock().push(d.clone());
+        opts.delegated.lock().push(delegate::Delegated::new("t1", vec![], vec![]));
 
         let emit: EventSink = Arc::new(|_| {});
         let store = Store::new(
@@ -1628,13 +1836,12 @@ mod tests {
         );
 
         // fail (ยัง retry ได้)
-        d.status = delegate::VerifyStatus::Open;
-        opts.delegated.lock()[0].status = delegate::VerifyStatus::Open;
+        opts.delegated.lock()[0].status = delegate::VerifyStatus::Verifying;
         let r = task_verify(&json!({"id":"t1","result":"fail"}), &store, &opts, &emit);
         assert!(r.contains("สั่งใหม่ได้อีก"), "{r}");
         assert_eq!(
             opts.delegated.lock()[0].status,
-            delegate::VerifyStatus::Open
+            delegate::VerifyStatus::Reverted
         );
 
         // escalate
@@ -1697,5 +1904,182 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "เดิม");
         assert!(!new_file.exists(), "ไฟล์ที่ถูกสร้างใหม่ต้องถูกลบทิ้ง");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rollback_of_one_task_restores_repeated_edits_at_history_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let snapshot = |run: &str, file: &str, tool: &str| {
+            checkpoint::checkpoint_before(&store, tool, &json!({"path": file}), &root, run)
+                .expect("snapshot").id
+        };
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        let c = root.join("c.txt");
+        std::fs::write(&a, "v0").unwrap();
+        std::fs::write(&b, "b0").unwrap();
+        for _ in 0..checkpoint::CKPT_CAP {
+            snapshot("history", "b.txt", "file_edit");
+        }
+        let records = checkpoint::load_ckpts(&store);
+        let ids: std::collections::HashSet<_> = records.iter().map(|r| &r.id).collect();
+        assert_eq!(ids.len(), checkpoint::CKPT_CAP);
+        let mut first = delegate::Delegated::new("t1", vec![], vec![]);
+        let mut second = delegate::Delegated::new("t2", vec![], vec![]);
+        first.ckpt_ids.push(snapshot("run-a", "a.txt", "file_edit"));
+        std::fs::write(&a, "v1").unwrap();
+        second.ckpt_ids.push(snapshot("run-b", "b.txt", "file_edit"));
+        std::fs::write(&b, "b1").unwrap();
+        first.ckpt_ids.push(snapshot("run-a", "a.txt", "file_edit"));
+        std::fs::write(&a, "v2").unwrap();
+        first.ckpt_ids.push(snapshot("run-a", "c.txt", "file_write"));
+        std::fs::write(&c, "created").unwrap();
+        first.ckpt_ids.push(snapshot("run-a", "c.txt", "file_edit"));
+        std::fs::write(&c, "edited").unwrap();
+        let opts = RunOptions::default();
+        opts.delegated.lock().extend([first, second]);
+        let fail = |id: &str| {
+            task_verify(&json!({"id":id,"result":"fail"}), &store, &opts, &opts.emit)
+        };
+        assert!(fail("t1").contains("ย้อนกลับแล้ว"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "v0");
+        assert!(!c.exists());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b1");
+        assert!(fail("t2").contains("ย้อนกลับแล้ว"));
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b0");
+    }
+
+    #[test]
+    fn rollback_survives_other_chats_filling_history_before_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "v0").unwrap();
+        let pin = checkpoint::RunPin::new(&store, "pinned");
+        let record = checkpoint::checkpoint_before(
+            &store, "file_edit", &json!({"path":"a.txt"}), dir.path(), "pinned",
+        ).unwrap();
+        std::fs::write(&file, "v1").unwrap();
+        for _ in 0..checkpoint::CKPT_CAP {
+            checkpoint::checkpoint_before(
+                &store, "file_write", &json!({"path":"b.txt"}), dir.path(), "other",
+            ).unwrap();
+        }
+        checkpoint::restore_many(&store, &[record.id]).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v0");
+        drop(pin);
+        assert_eq!(checkpoint::load_ckpts(&store).len(), checkpoint::CKPT_CAP);
+    }
+
+    #[tokio::test]
+    async fn child_tokens_are_scoped_to_parent_and_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let cfg = Config { data_dir: store.dir.clone(), ..Default::default() };
+        let agent = Agent::new(Arc::new(RwLock::new(cfg.clone())), store);
+        let parent = RunOptions::default();
+        let other = RunOptions::default();
+        for (count, child) in [(42, true), (7, true), (12, false)] {
+            let ticket = parent.budget.reserve(count, child, &parent.signal).await.unwrap();
+            ticket.settle(&LlmMessage::default());
+        }
+        finalize(&agent, &parent, "job", "run", &cfg, 1, &HashMap::new(), &[], "ok", &parent.emit).await;
+        let events = agent.store.load_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].tok, 61);
+        assert_eq!(events[0].own_tok, 12);
+        assert_eq!(events[0].child_tok, 49);
+        assert!(events[0].estimated);
+        assert_eq!(other.budget.used().total(), 0);
+    }
+
+    #[test]
+    fn incomplete_rollback_escalates_without_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "v0").unwrap();
+        let rec = checkpoint::checkpoint_before(
+            &store, "file_edit", &json!({"path":"a.txt"}), dir.path(), "run-a",
+        ).unwrap();
+        std::fs::write(&file, "v1").unwrap();
+        let mut task = delegate::Delegated::new("t1", vec![], vec![]);
+        task.ckpt_ids = vec![rec.id, "missing".into()];
+        let opts = RunOptions::default();
+        opts.delegated.lock().push(task);
+        let result = task_verify(
+            &json!({"id":"t1","result":"fail"}), &store, &opts, &opts.emit,
+        );
+        assert!(result.contains("escalate"), "{result}");
+        assert!(!result.contains("สั่งใหม่ได้อีก"));
+        assert_eq!(opts.delegated.lock()[0].status, delegate::VerifyStatus::Escalated);
+    }
+
+    #[tokio::test]
+    async fn rollback_never_overwrites_later_edits_or_owns_rejected_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let cfg = Config { data_dir: store.dir.clone(), ..Default::default() };
+        let agent = Agent::new(Arc::new(RwLock::new(cfg.clone())), store);
+        let sub = RunOptions {
+            depth: 1,
+            root: Some(dir.path().to_owned()),
+            scope: Some(vec!["a.txt".into()]),
+            ..Default::default()
+        };
+        let call = |id: &str, name: &str, args: Value| llm::ToolCall {
+            id: id.into(),
+            kind: "function".into(),
+            function: llm::ToolCallFn { name: name.into(), arguments: args.to_string() },
+        };
+        let calls = [
+            call("1", "file_write", json!({"path":"a.txt","content":"v1"})),
+            call("2", "file_edit", json!({"path":"a.txt","oldString":"v1","newString":"v2"})),
+            call("3", "file_write", json!({"path":"other.txt","content":"outside"})),
+            call("4", "file_edit", json!({"path":"a.txt","oldString":"absent","newString":"v3"})),
+        ];
+        let results = run_tool_calls(
+            &agent, &cfg, &sub, &calls, &mut HashMap::new(), &mut HashMap::new(),
+            &mut Vec::new(), &mut HashMap::new(), &Default::default(), &sub.emit, "sub",
+        ).await;
+        let file = dir.path().join("a.txt");
+        assert!(results[2].result.contains("scope violation"));
+        let readonly = RunOptions {
+            depth: 1, worker_system: true, scope: Some(vec![]), root: sub.root.clone(),
+            ..Default::default()
+        };
+        let (prompt, _) = build_system(&agent, "task", &readonly, dir.path(), None, None, None, None);
+        assert!(prompt.ends_with("\nWRITE_SCOPE: []"));
+        let denied = run_tool_calls(
+            &agent, &cfg, &readonly, &[
+                call("5", "file_edit", json!({"path":"a.txt","oldString":"v2","newString":"denied"})),
+                call("6", "run_command", json!({})),
+            ], &mut HashMap::new(), &mut HashMap::new(), &mut Vec::new(),
+            &mut HashMap::new(), &Default::default(), &readonly.emit, "read",
+        ).await;
+        assert!(denied[0].result.contains("scope violation"));
+        assert!(denied[1].result.contains("not available to sub-agents"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2");
+        assert!(!dir.path().join("other.txt").exists());
+        let mut task = delegate::Delegated::new("t1", vec![], vec![]);
+        task.ckpt_ids = sub.checkpoints.lock().clone();
+        task.written = sub.written.lock().clone();
+        assert_eq!(task.ckpt_ids.len(), 2);
+        task.written.verify(2).unwrap();
+        let parent = RunOptions { delegate: true, ..Default::default() };
+        parent.delegated.lock().push(task);
+        std::fs::write(&file, "user edit").unwrap();
+        let result = task_verify(
+            &json!({"id":"t1","result":"fail"}), &agent.store, &parent, &parent.emit,
+        );
+        assert!(result.contains("escalate"), "{result}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "user edit");
+        let retry = delegate_tasks(
+            &agent, &json!({"id":"t1","brief":"retry"}), &parent, &parent.emit, "run",
+        ).await;
+        assert!(retry.unwrap_err().to_string().contains("ห้าม retry"));
     }
 }

@@ -7,6 +7,13 @@
 import type { ReactNode } from "react";
 
 const P: Record<string, ReactNode> = {
+  panel: <><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></>,
+  panelRight: <><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></>,
+  up: <path d="M12 20V4m-7 7 7-7 7 7"/>,
+  upRight: <path d="M5 19 19 5M6 5h13v13"/>,
+  sliders: <><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></>,
+  compare: <><path d="M8 4v16M16 4v16M4 8l4-4 4 4m0 8 4 4 4-4"/></>,
+  branch: <><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 7.5v9M18 8.5Q18 15 6 15"/></>,
   /* ---- โครงสร้าง ---- */
   /* โฟลเดอร์: แท็บ (ซ้ายบน) ต้องเด่นพอให้อ่านออกที่ขนาด 14px —
      เดิมแท็บสูงแค่ 2 หน่วย บวกกับถูก flex ยืดหด (13px → 10.7px) ทำให้เหลือแต่กรอบสี่เหลี่ยม */

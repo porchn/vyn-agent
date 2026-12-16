@@ -29,7 +29,6 @@ export interface AskInput {
   task: string;
   model?: string;
   temp?: number | null;
-  maxSteps?: number;
   history?: { role: string; content: string }[];
   mode?: "research" | "code";
   planMode?: boolean;
@@ -50,9 +49,9 @@ export interface AskInput {
 export function ask(input: AskInput): Promise<string> {
   return invoke<string>("ask", {
     task: input.task,
+    queue: false,
     model: input.model ?? null,
     temp: input.temp ?? null,
-    maxSteps: input.maxSteps ?? null,
     history: input.history ?? null,
     mode: input.mode ?? null,
     planMode: input.planMode ?? false,
@@ -349,3 +348,11 @@ export function appInfo(): Promise<{
 }> {
   return invoke("app_info");
 }
+
+export function createProject(dir:string,name:string) { return invoke<Workspace>("create_project",{dir,name}); }
+
+export function projectBase() { return invoke<string>("project_base"); }
+export function setProjectBase(dir:string) { return invoke<void>("set_project_base",{dir}); }
+
+export const loadLocalData = () => invoke<{revision:number; theme:string; settings:unknown; sessions:unknown} | null>("load_local_data");
+export const saveLocalData = (snapshot: unknown, revision: number) => invoke<number>("save_local_data",{snapshot,revision});

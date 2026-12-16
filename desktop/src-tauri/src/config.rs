@@ -96,7 +96,7 @@ fn push_unique(v: &mut Vec<PathBuf>, p: PathBuf) {
 /// 1. data dir (`%APPDATA%/thai-agentic`) — ที่แอปเขียนได้
 /// 2. cwd — โฟลเดอร์ที่เปิดแอป (ตรงกับ `__dirname` ของเวอร์ชัน JS)
 /// 3. โฟลเดอร์ของ exe + พ่อ 4 ชั้น
-///    (แบบ dev: `target/release/thai-agentic.exe` → เจอไฟล์ที่รากโปรเจกต์)
+///    (แบบ dev: `target/release/vyn-agent.exe` → เจอไฟล์ที่รากโปรเจกต์)
 /// 4. โฟลเดอร์เพิ่มเติม (เช่น workspace ที่ผู้ใช้เลือก)
 pub fn key_dirs(extra: &[PathBuf]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();

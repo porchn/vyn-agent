@@ -1,3 +1,5 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import Ambient from "./components/Ambient";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { store } from "./store";
 import Sidebar from "./components/Sidebar";
@@ -7,7 +9,6 @@ import InputBar from "./components/InputBar";
 import Drawer from "./components/Drawer";
 import ProjectView from "./components/ProjectView";
 import WorkspaceDialog from "./components/WorkspaceDialog";
-import ProjectPicker from "./components/ProjectPicker";
 import AccountDialog from "./components/AccountDialog";
 
 const LS_SPLIT = "ra_split";
@@ -16,8 +17,11 @@ const SPLIT_MAX = 76;
 
 export default function App() {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string,string>>({});
+  const draft = drafts[state.currentSessionId] ?? "";
+  const setDraft = (text:string)=>setDrafts(old=>({...old,[state.currentSessionId]:text}));
   // สัดส่วนความกว้างของแชท (เปอร์เซ็นต์) เมื่อเปิดแผงโปรเจกต์
   const [split, setSplit] = useState<number>(() => {
     const raw = Number(localStorage.getItem(LS_SPLIT));
@@ -36,7 +40,14 @@ export default function App() {
 
   useEffect(() => {
     store.init();
-    return () => store.dispose();
+    const win = getCurrentWindow();
+    const off = win.onCloseRequested(async event => {
+      event.preventDefault();
+      if (store.hasUnsavedChanges() && !window.confirm("Discard unsaved file edits?")) return;
+      try { await store.flush(); await win.destroy(); }
+      catch (e) { if (window.confirm(String(e) + "\nClose without saving?")) await win.destroy(); }
+    });
+    return () => { void off.then(remove => remove()); store.dispose(); };
   }, []);
 
   // เตือนก่อนปิดแท็บ/สลับแชทถ้ามีไฟล์ที่ยังไม่ได้บันทึก (เหมือนเว็บ)
@@ -76,20 +87,24 @@ export default function App() {
     }
   };
 
-  const projectOpen = state.view === "project";
+  const projectOpen = !!store.currentWorkspace() && state.view === "project";
+  const chatSize = "clamp(min(320px, 50%), " + split + "%, 100% - min(338px, 50%))";
 
+  if (!state.loaded) return <main role="status">{state.error || "Opening Vyn Agent…"}</main>;
   return (
-    <div className="app">
-      <Sidebar state={state} />
+    <div className={collapsed ? "app collapsed" : "app"}>
+      {!collapsed && <Sidebar state={state} />}
       <main className="main">
-        <TopBar state={state} onOpenPanel={setDrawer} />
+        {state.dialog==="settings" ? <WorkspaceDialog key="settings" state={state}/> : <>
+        <TopBar state={state} onOpenPanel={setDrawer} collapsed={collapsed} onToggle={() => setCollapsed(v => !v)} />
         <div className="bench" ref={benchRef}>
           {/* ---- แชท: อยู่ตลอดเวลา ---- */}
           <section
-            className="pane pane-chat"
-            style={{ flexBasis: projectOpen ? `${split}%` : "100%" }}
+            className={"pane pane-chat" + (!state.entries.length ? " landing" : "")}
+            style={{ flexBasis: projectOpen ? chatSize : "100%" }}
           >
-            <ChatPane state={state} onPrompt={setDraft} />
+            <Ambient key={state.currentSessionId} state={state} draft={draft}/>
+            <ChatPane state={state} />
             <InputBar state={state} draft={draft} setDraft={setDraft} />
           </section>
 
@@ -108,20 +123,21 @@ export default function App() {
                 onPointerCancel={onSplitUp}
                 onDoubleClick={() => setSplit(50)}
               />
-              <section className="pane pane-project" style={{ flexBasis: `${100 - split}%` }}>
+              <section className="pane pane-project" style={{ flex: "1 1 0" }}>
                 <ProjectView state={state} />
               </section>
             </>
           )}
         </div>
+        </>}
       </main>
       <Drawer
         panel={drawer}
         onClose={() => setDrawer(null)}
         ws={store.sessionWorkspaceId(state.currentSessionId)}
       />
-      <WorkspaceDialog state={state} />
-      <ProjectPicker state={state} />
+      {state.dialog!=="settings" && <WorkspaceDialog key={state.dialog} state={state} />}
+
       <AccountDialog state={state} />
     </div>
   );

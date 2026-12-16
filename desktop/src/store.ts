@@ -19,6 +19,7 @@ import type {
   Workspace,
 } from "./types";
 import { DEFAULT_SETTINGS, DEFAULT_WS_ID } from "./types";
+import { tallyTokens } from "./lib/tokenBudget";
 
 const LS_SETTINGS = "ra_set";
 const LS_SESSIONS = "ra_sessions";
@@ -82,7 +83,6 @@ function isUnder(path: string, parent: string): boolean {
 
 function emptyCounts() {
   return {
-    steps: 0,
     tokens: 0,
     errors: 0,
     queued: 0,
@@ -120,6 +120,8 @@ export interface StoreState {
   running: boolean;
   /** id ของทุกแชทที่กำลังรัน — แชทแยกจากกัน จึงรันพร้อมกันได้ */
   runningSessions: string[];
+  activeSubagents: Map<string, Set<string>>;
+  stoppingSessionId: string | null;
   /** id ของทุกแชทที่รอคิว (Rust รันได้ทีละงาน + คิวลึก 1) */
   queuedSessions: string[];
   plan: PlanPayload | null;
@@ -152,6 +154,10 @@ export interface StoreState {
   } | null;
 }
 
+export function isAgentBusy(state: StoreState): boolean {
+  return state.runningSessions.length > 0 || state.queuedSessions.length > 0;
+}
+
 type Listener = () => void;
 
 class Store {
@@ -164,6 +170,8 @@ class Store {
     workspaces: [],
     running: false,
     runningSessions: [],
+    activeSubagents: new Map(),
+    stoppingSessionId: null,
     queuedSessions: [],
     plan: null,
     error: null,
@@ -196,6 +204,7 @@ class Store {
    *  ผูกตั้งแต่ตอนส่ง (ก่อน Rust ตอบ) → event แรกก็ถูกผูกถูกแชทเสมอ
    *  เดิมเดาแบบ FIFO → พังเมื่อรันพร้อมกันหลายแชท (runId ของแชท B อาจมาก่อน A) */
   private runOwner = new Map<string, string>();
+  private startingRun: Promise<string> | null = null;
   /** activity (ตัวนับสถานะ) ของแต่ละแชท — แยกกัน ไม่ปนข้ามแชท */
   private activityBySession = new Map<string, Extract<ChatEntry, { kind: "activity" }>>();
   /** คำตอบที่กำลัง stream ของแต่ละแชท */
@@ -229,48 +238,86 @@ class Store {
     this.listeners.forEach((l) => l());
   }
 
+  private revision = 0;
+  private ready = false;
+  private pending?: string;
+  private writing?: Promise<void>;
+  private saved?: string;
+  private starting?: Promise<void>;
+
   private persist() {
+    if (!this.ready) return;
     try {
-      localStorage.setItem(LS_SETTINGS, JSON.stringify(this.state.settings));
-      localStorage.setItem(
-        LS_SESSIONS,
-        JSON.stringify(this.state.sessions.slice(0, 30))
-      );
       if (this.state.sid) localStorage.setItem(LS_SID, this.state.sid);
       else localStorage.removeItem(LS_SID);
-    } catch {
-      /* localStorage ใช้ไม่ได้ → ไม่ persist (ไม่ crash) */
+    } catch { /* Session credentials stay outside the database. */ }
+    this.pending = JSON.stringify({
+      settings: this.state.settings,
+      theme: this.state.theme,
+      sessions: this.state.sessions.filter(s => s.entries?.length),
+    });
+    void this.flush().catch(e => this.apply({error: String(e)}));
+  }
+
+  async flush(): Promise<void> {
+    if (this.writing) return this.writing;
+    if (!this.pending) return;
+    this.writing = this.drain().finally(() => { this.writing = undefined; });
+    await this.writing;
+    if (this.pending) await this.flush();
+  }
+
+  private async drain() {
+    while (this.pending) {
+      const value = this.pending;
+      this.pending = undefined;
+      if (value === this.saved) continue;
+      try {
+        this.revision = await api.saveLocalData(JSON.parse(value), this.revision);
+        this.saved = value;
+      } catch (e) {
+        this.pending ??= value;
+        throw e;
+      }
     }
   }
 
-  private restore() {
-    try {
+  private async restore() {
+      const data = await api.loadLocalData();
+      this.revision = data?.revision ?? 0;
       this.state.sid = localStorage.getItem(LS_SID) || null;
-      const theme = localStorage.getItem(LS_THEME);
+      const theme = data ? data.theme : localStorage.getItem(LS_THEME);
       if (theme === "light" || theme === "dark") {
         this.state.theme = theme;
         this.applyTheme(theme);
       }
-      const raw = localStorage.getItem(LS_SETTINGS);
+      const raw = data ? JSON.stringify(data.settings) : localStorage.getItem(LS_SETTINGS);
       if (raw) {
-        const s = JSON.parse(raw);
-        const merged = { ...DEFAULT_SETTINGS, ...s };
-        // รอบ 14 — ตัด "โมเดลอ่านอารมณ์" (AFFECT ใช้โมเดลหลักเสมอ) → ล้างค่าเก่าที่ค้างใน localStorage
-        delete (merged as Record<string, unknown>).affectModel;
-        this.state.settings = merged;
+        // Restore only current settings. Older clients persisted per-run limits here.
+        const saved = JSON.parse(raw);
+        const known = Object.entries(saved ?? {}).filter(([key]) =>
+          Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)
+        );
+        this.state.settings = { ...DEFAULT_SETTINGS, ...Object.fromEntries(known) };
       }
-      const sraw = localStorage.getItem(LS_SESSIONS);
+      const sraw = data ? JSON.stringify(data.sessions) : localStorage.getItem(LS_SESSIONS);
       if (sraw) {
         const list = JSON.parse(sraw);
-        if (Array.isArray(list) && list.length) {
-          this.state.sessions = list;
-          this.state.currentSessionId = list[0].id;
-          this.state.entries = list[0].entries;
+        if (!Array.isArray(list)) throw Error("Invalid chat history");
+        if (list.length) {
+          const saved: ChatSession[] = list.filter(s=>s.entries?.length);
+          for (const session of saved) {
+            const last = [...session.entries].reverse().find(e=>e.kind==="user");
+            if (last) session.ts = last.ts;
+          }
+          saved.sort((a,b)=>b.ts-a.ts);
+          if (saved.length) {
+            this.state.sessions = saved;
+            this.state.currentSessionId = saved[0].id;
+            this.state.entries = saved[0].entries;
+          }
         }
       }
-    } catch {
-      /* ข้อมูลเสีย → ใช้ค่าเริ่มต้น */
-    }
     if (!this.state.currentSessionId) {
       const s = this.newSession();
       this.state.sessions = [s];
@@ -280,13 +327,23 @@ class Store {
   }
 
   // ---- bootstrap ----
-  async init() {
-    this.restore();
+  init() { return this.starting ??= this.bootstrap(); }
+  private async bootstrap() {
+    try {
+      await this.restore();
+      this.ready = true;
+      if (!this.revision) {
+        this.persist();
+        await this.flush();
+      } else {
+        this.saved = JSON.stringify({settings:this.state.settings,theme:this.state.theme,sessions:this.state.sessions.filter(s=>s.entries?.length)});
+      }
+    } catch(e) { this.apply({error: String(e)}); return; }
     // โปรเจกต์/เซสชันต้องพร้อมทันที — ไม่รอรายชื่อโมเดล (ดึงจากเน็ต อาจช้าหรือล้ม)
     // เดิม Promise.all ทำให้เน็ตล่มแล้วทั้งแอปค้างที่ "ยังไม่ได้เลือกโปรเจกต์"
     try {
-      const workspaces = await api.getWorkspaces().catch(() => [] as Workspace[]);
-      const ws = this.state.settings.workspaceId;
+      const workspaces = await api.getWorkspaces();
+      const ws = this.state.sessions.find(s=>s.id===this.state.currentSessionId)?.workspaceId;
       this.set({
         workspaces,
         loaded: true,
@@ -295,11 +352,11 @@ class Store {
           workspaceId:
             ws && workspaces.some((w) => w.id === ws)
               ? ws
-              : workspaces[0]?.id ?? null,
+              : null,
         },
       });
     } catch (e) {
-      this.set({ loaded: true, error: String(e) });
+      this.apply({ error: String(e) }); return;
     }
 
     // โมเดลโหลดแยก — สำเร็จค่อยเติมในเมนูเลือกโมเดล
@@ -324,32 +381,42 @@ class Store {
   toggleTheme() {
     const next = this.state.theme === "dark" ? "light" : "dark";
     this.applyTheme(next);
-    try {
-      localStorage.setItem(LS_THEME, next);
-    } catch {
-      /* localStorage ใช้ไม่ได้ → ไม่ persist (ไม่ crash) */
-    }
     this.set({ theme: next });
   }
 
   // ---- settings ----
   updateSettings(patch: Partial<Settings>) {
-    this.set({ settings: { ...this.state.settings, ...patch } });
+    const settings = { ...this.state.settings, ...patch };
+    this.set({ settings });
   }
 
-  async addWorkspace(dir: string) {
-    const workspace = await api.addWorkspace(dir);
-    const workspaces = await api.getWorkspaces();
-    this.set({ workspaces });
-    // เพิ่มโปรเจกต์ใหม่ → เริ่มแชทใหม่ในโปรเจกต์นั้นทันที (แชทผูกติดแน่แล้ว)
-    this.startChatInWorkspace(workspace.id);
+  async addWorkspace(dir: string, name?: string, separate = false) {
+    const id = this.state.currentSessionId;
+    const workspace = name ? await api.createProject(dir,name) : await api.addWorkspace(dir);
+    this.set({ workspaces: [...this.state.workspaces,workspace] });
+    if (this.state.currentSessionId !== id) return;
+    if (separate) this.startChatInWorkspace(workspace.id);
+    else this.chooseWorkspace(workspace.id, this.state.dialog==="resumeOpen" || this.state.dialog==="resumeCreate");
   }
 
-  // ---- Project view (เทียบ ui.html) ----
+  chooseWorkspace(workspaceId: string, resume = false) {
+    const id = this.state.currentSessionId;
+    if (this.statusOf(id) || (this.state.entries.length && this.currentWorkspace())) return;
+    if (workspaceId !== DEFAULT_WS_ID && !this.state.workspaces.some(w=>w.id===workspaceId)) return;
+    const last = [...this.state.entries].reverse().find(e=>e.kind==="user");
+    this.set({
+      sessions:this.state.sessions.map(s=>s.id===id ? {...s,workspaceId}:s),
+      settings:{...this.state.settings,workspaceId}, dialog:null, view:"chat",
+      tree:[], editorTabs:[],activeTab:RUNS_TAB
+    });
+    if (resume && last && workspaceId!==DEFAULT_WS_ID) void this.resend(last.id);
+  }
+
+  // ---- Project view ----
 
   /**
    * โปรเจกต์ของแชทที่ระบุ — แชทผูกกับโปรเจกต์ได้ **โปรเจกต์เดียว** และเปลี่ยนไม่ได้
-   * ถ้าไม่ผูก (หรือโปรเจกต์ถูกลบ) → ใช้โฟลเดอร์เริ่มต้น (แชททั่วไป)
+   * ถ้าไม่ผูก (หรือโปรเจกต์ถูกลบ) → แชตทั่วไปที่ไม่มีสิทธิ์เข้าถึงไฟล์
    */
   sessionWorkspaceId(sessionId: string): string {
     const s = this.state.sessions.find((x) => x.id === sessionId);
@@ -364,8 +431,6 @@ class Store {
     const id = this.sessionWorkspaceId(this.state.currentSessionId);
     return (
       this.state.workspaces.find((w) => w.id === id) ??
-      this.state.workspaces.find((w) => w.id === DEFAULT_WS_ID) ??
-      this.state.workspaces[0] ??
       null
     );
   }
@@ -684,9 +749,10 @@ class Store {
 
   /** เริ่มแชทใหม่ผูกกับโปรเจกต์ที่เลือก */
   startChatInWorkspace(workspaceId: string) {
+    if (this.hasUnsavedChanges() && !confirm("ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?")) return;
     const s = this.newSession(workspaceId);
     this.set({
-      sessions: [s, ...this.state.sessions].slice(0, 30),
+      sessions: [s, ...this.state.sessions.filter(x=>x.entries?.length)],
       currentSessionId: s.id,
       entries: [],
       plan: null,
@@ -803,7 +869,7 @@ class Store {
    */
   private newSession(workspaceId?: string | null): ChatSession {
     const id =
-      workspaceId === undefined ? this.state.settings.workspaceId : workspaceId;
+      workspaceId ?? DEFAULT_WS_ID;
     return {
       id: uid("s"),
       title: "แชทใหม่",
@@ -814,16 +880,7 @@ class Store {
   }
 
   newChat() {
-    const s = this.newSession();
-    this.set({
-      sessions: [s, ...this.state.sessions].slice(0, 30),
-      currentSessionId: s.id,
-      entries: [],
-      plan: null,
-      running: false,
-      settings: { ...this.state.settings, workspaceId: s.workspaceId },
-    });
-    void this.loadTree();
+    this.startChatInWorkspace(DEFAULT_WS_ID);
   }
 
   selectSession(id: string) {
@@ -832,8 +889,11 @@ class Store {
     const targetWs = this.sessionWorkspaceId(id);
     const curWs = this.sessionWorkspaceId(this.state.currentSessionId);
     const wsChanged = targetWs !== curWs;
+    if (wsChanged && this.hasUnsavedChanges() && !confirm("ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?")) return;
     this.set({
       currentSessionId: id,
+      dialog: null,
+      view: targetWs===DEFAULT_WS_ID ? "chat" : this.state.view,
       entries: s.entries ?? [],
       running: this.statusOf(id) === "running",
       plan: this.planBySession.get(id) ?? null,
@@ -847,6 +907,8 @@ class Store {
   }
 
   deleteSession(id: string) {
+    if (this.statusOf(id)) return;
+    if (id === this.state.currentSessionId && this.hasUnsavedChanges() && !confirm("ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?")) return;
     const sessions = this.state.sessions.filter((s) => s.id !== id);
     const list = sessions.length ? sessions : [this.newSession()];
     // ล้างสถานะของแชทที่ลบออกด้วย (ไม่ให้ event ค้างวิ่งเข้าแชทที่ไม่มีแล้ว)
@@ -858,12 +920,12 @@ class Store {
     this.planBySession.delete(id);
     this.setRunning(id, false);
     this.setQueued(id, false);
-    this.set({
-      sessions: list,
-      currentSessionId: list[0].id,
-      entries: list[0].entries ?? [],
-      running: this.statusOf(list[0].id) === "running",
-    });
+    const active = this.state.currentSessionId === id;
+    this.set({sessions:list});
+    if (active) {
+      this.set({view:"chat",tree:[],editorTabs:[],activeTab:RUNS_TAB});
+      this.selectSession(list[0].id);
+    }
   }
 
   renameSession(id: string, title: string) {
@@ -959,7 +1021,7 @@ class Store {
    */
   private pushEntry(sessionId: string, entry: ChatEntry) {
     const sessions = this.state.sessions.map((s) =>
-      s.id === sessionId ? { ...s, entries: [...(s.entries ?? []), entry] } : s
+      s.id === sessionId ? { ...s, ts: entry.kind==="user" ? entry.ts : s.ts, entries: [...(s.entries ?? []), entry] } : s
     );
     const patch: Partial<StoreState> = { sessions };
     if (sessionId === this.state.currentSessionId) {
@@ -1018,6 +1080,11 @@ class Store {
     else running.delete(sessionId);
     const patch: Partial<StoreState> = { runningSessions: [...running] };
     if (sessionId === this.state.currentSessionId) patch.running = on;
+    if (!on && this.state.activeSubagents.has(sessionId)) {
+      patch.activeSubagents = new Map(this.state.activeSubagents);
+      patch.activeSubagents.delete(sessionId);
+    }
+    if (!on && this.state.stoppingSessionId === sessionId) patch.stoppingSessionId = null;
     this.apply(patch);
   }
 
@@ -1041,32 +1108,21 @@ class Store {
     this.liveBySession.delete(sessionId);
   }
 
-  /**
-   * ส่งงานในแชทปัจจุบัน
-   *
-   * แชทต่างหากไม่ขวางกัน: แชทอื่นกำลังรันอยู่ → งานนี้รันทันที (Rust แยกคิวรายแชท)
-   * ส่วนแชทเดียวกันที่กำลังรัน → งานนี้เข้าคิวของแชทนั้น (รอได้ 1 งาน)
-   */
+  /** ส่งงานใหม่เมื่อ Main Agent ว่าง */
   async send(task: string) {
     const trimmed = task.trim();
-    if (!trimmed) return;
+    if (!trimmed || isAgentBusy(this.state)) return;
 
     const sessionId = this.state.currentSessionId;
-    // คิวของแชทนี้เต็มแล้ว (มีงานรอ 1 งาน) → ไม่รับเพิ่ม
-    if (this.statusOf(sessionId) === "queued") return;
-
-    // แชทว่าง → รอบใหม่ = ล้างสถานะรอบก่อนหน้า
-    // (ถ้าแชทกำลังรันอยู่ → งานนี้เข้าคิว ห้ามล้างการ์ดของรอบที่ยังรันอยู่)
-    const busy = this.statusOf(sessionId) !== null;
-    if (!busy) this.beginTurn(sessionId);
-
+    this.beginTurn(sessionId);
     const userEntry: ChatEntry = {
       kind: "user",
       id: uid("e"),
-      ts: Date.now(),
+      ts: Math.max(Date.now(), (this.state.sessions[0]?.ts ?? 0) + 1),
       text: trimmed,
     };
     this.pushEntry(sessionId, userEntry);
+    this.set({sessions:[...this.state.sessions].sort((a,b)=>b.ts-a.ts)});
 
     // ไตเติลแชทจากงานแรก (ชื่อชั่วคราว — AI จะมาเปลี่ยนเป็นชื่อที่ตรงบริบทหลังได้คำตอบแรก)
     const cur = this.state.sessions.find((s) => s.id === sessionId);
@@ -1091,7 +1147,7 @@ class Store {
    */
   async resend(userEntryId: string) {
     const sessionId = this.state.currentSessionId;
-    if (this.statusOf(sessionId)) return;
+    if (isAgentBusy(this.state)) return;
     const idx = this.entriesOf(sessionId).findIndex((e) => e.id === userEntryId);
     if (idx < 0) return;
     const userEntry = this.entriesOf(sessionId)[idx];
@@ -1117,20 +1173,16 @@ class Store {
     task: string,
     history: { role: string; content: string }[]
   ) {
-    // แชทนี้ว่างอยู่ไหม → งานจะเริ่มทันที หรือเข้าคิวของแชทนี้
-    const busy = this.statusOf(sessionId) !== null;
-    if (busy) this.setQueued(sessionId, true);
-    else this.setRunning(sessionId, true);
+    this.setRunning(sessionId, true);
     // ผูก runId → แชท **ก่อน** ยิงงาน → event แรกก็เข้าแชทที่ถูกต้องเสมอ
     // (เดิมเดาแบบ FIFO → พังตอนรันหลายแชทพร้อมกัน)
     const runId = uid("run");
     this.runOwner.set(runId, sessionId);
     try {
-      const res = await api.ask({
+      const request = api.ask({
         task,
         model: this.state.settings.model || undefined,
         temp: this.state.settings.temp,
-        maxSteps: this.state.settings.maxSteps,
         history,
         mode: this.state.settings.mode,
         planMode: this.state.settings.planMode,
@@ -1141,6 +1193,14 @@ class Store {
         chat: sessionId,
         runId,
       });
+      this.startingRun = request;
+      let res: string;
+      try {
+        res = await request;
+      } finally {
+        if (this.startingRun === request) this.startingRun = null;
+      }
+      if (!this.runOwner.has(runId)) return;
       if (res === "queued") {
         // Rust รับเข้าคิวของแชทนี้แล้ว (รอบก่อนหน้าของแชทเดียวกันยังไม่จบ)
         this.setQueued(sessionId, true);
@@ -1187,22 +1247,27 @@ class Store {
 
   async stop() {
     const sessionId = this.state.currentSessionId;
+    if (!this.statusOf(sessionId) || this.state.stoppingSessionId) return;
+    this.apply({ stoppingSessionId: sessionId });
     try {
-      // หยุดเฉพาะแชทนี้ (แชทอื่นที่รันอยู่ไม่เกี่ยว)
+      // The request may be checking its model before it owns a backend slot.
+      if (this.startingRun) await this.startingRun;
+      if (this.state.stoppingSessionId !== sessionId || !this.statusOf(sessionId)) return;
       await api.stopRun(sessionId);
-    } catch {
-      /* ไม่มีงานรันอยู่ */
+    } catch (e) {
+      if (this.state.stoppingSessionId !== sessionId) return;
+      this.apply({ stoppingSessionId: null });
+      this.pushEntry(sessionId, { kind: "error", id: uid("e"), ts: Date.now(), text: String(e) });
     }
-    // ปุ่ม Stop → ปลดสถานะ "กำลังคิด" ของแชทนี้ทันที (เหมือนเว็บที่ running=false ใน finally)
-    this.setRunning(sessionId, false);
-    this.setQueued(sessionId, false);
   }
 
   /** อนุมัติแผน → รันตามแผน */
   async approvePlan() {
+    if (isAgentBusy(this.state)) return;
     const sessionId = this.state.currentSessionId;
     try {
       const plan = await api.approvePlan();
+      if (sessionId !== this.state.currentSessionId) return;
       this.planBySession.set(sessionId, plan);
       this.set({ plan });
       await this.send(
@@ -1234,7 +1299,18 @@ class Store {
           // รอบใหม่เริ่ม → ล้างการ์ดของรอบก่อนหน้า (เหมือนส่งงานใหม่)
           this.beginTurn(sessionId);
         }
-        this.tallyLog(sessionId, line);
+        // Display only. Count distinct tasks until they leave the worker.
+        const task = /^🧩 task (.+) · (running|pending|verifying|passed|failed|escalated|reverting|reverted)$/.exec(line);
+        if (task && this.state.runningSessions.includes(sessionId)) {
+          const activeSubagents = new Map(this.state.activeSubagents);
+          const ids = new Set(activeSubagents.get(sessionId));
+          if (task[2] === "running") ids.add(task[1]);
+          else ids.delete(task[1]);
+          if (ids.size) activeSubagents.set(sessionId, ids);
+          else activeSubagents.delete(sessionId);
+          this.apply({ activeSubagents });
+        }
+        this.tallyLog(sessionId, line, !!task);
         break;
       }
       case "answer-delta": {
@@ -1274,11 +1350,12 @@ class Store {
           // อัปเดตบับเบิลที่ stream อยู่ (ไม่สร้างซ้ำ — เหมือน ui.html)
           const liveId = live.id;
           this.updateEntryIn(sessionId, liveId, (e) =>
-            e.kind === "answer" ? { ...e, text } : e
+            e.kind === "answer" ? { ...e, text, runId:ev.runId } : e
           );
         } else {
           this.pushEntry(sessionId, {
             kind: "answer",
+            runId: ev.runId,
             id: uid("e"),
             ts: Date.now(),
             text,
@@ -1288,6 +1365,7 @@ class Store {
         // รอบนี้จบ → ปลดธง "กำลังรัน" (ถ้ายังมีงานรอคิวของแชทนี้ ธง "รอคิว" ยังอยู่)
         this.setRunning(sessionId, false);
         if (ev.runId) this.runOwner.delete(ev.runId);
+        this.persist();
         // ได้คำตอบแรกแล้ว → ให้ AI ตั้งชื่อแชทให้ตรงกับบริบทที่คุย
         void this.autoTitle(sessionId);
         break;
@@ -1301,6 +1379,7 @@ class Store {
         });
         this.setRunning(sessionId, false);
         if (ev.runId) this.runOwner.delete(ev.runId);
+        this.persist();
         break;
       }
       case "run": {
@@ -1340,7 +1419,7 @@ class Store {
   }
 
   /** นับ activity chips จากบรรทัด log (ตรรกะเดียวกับ UI เวอร์ชัน JS) — แยกต่อแชท */
-  private tallyLog(sessionId: string, line: string) {
+  private tallyLog(sessionId: string, line: string, isTask = false) {
     let activity = this.activityBySession.get(sessionId);
     if (!activity) {
       const model = this.state.settings.model || "";
@@ -1361,9 +1440,20 @@ class Store {
     }
     const counts = activity.counts;
     const logs = activity.logs;
-
-    const stepMatch = line.match(/── step (\d+)/);
-    if (stepMatch) counts.steps = Number(stepMatch[1]);
+    if (isTask) counts.taskEvents = [...(counts.taskEvents ?? []), line];
+    const progress = /^◈ (goal|phase|check) (.+)$/.exec(line);
+    if (progress) {
+      const [, key, value] = progress;
+      if (key === "goal") counts.goal = value;
+      if (key === "phase") {
+        counts.phase = value;
+        if (value.startsWith("กำลังทบทวน")) counts.reviewed = true;
+      }
+      if (key === "check") {
+        counts.check = value;
+        counts.phase = "กำลังสรุปผลตรวจ";
+      }
+    }
 
     // จำนวนการเรียกต่อ tool (ตรงกับ TOOL_ICONS ในเว็บ)
     const toolMatch = line.match(/→\s+(\w+)\(/);
@@ -1385,13 +1475,7 @@ class Store {
       counts.contextUsed = Math.max(counts.contextUsed, n);
     }
 
-    // token รวม
-    if (line.includes("⛁") && !/total/i.test(line)) {
-      const tokMatch = line.match(/~?([\d,]+)\s*tok/);
-      if (tokMatch) {
-        counts.tokens += parseInt(tokMatch[1].replace(/,/g, ""), 10);
-      }
-    }
+    tallyTokens(counts, line);
 
     logs.push(line);
     if (logs.length > 400) logs.splice(0, logs.length - 400);

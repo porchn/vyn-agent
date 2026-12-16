@@ -201,6 +201,7 @@ pub fn scope_key(root: &Path) -> String {
 // ---------------------------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunEvent {
+    #[serde(alias = "runId")]
     pub run_id: String,
     pub ts: u64,
     pub task: String,
@@ -211,6 +212,18 @@ pub struct RunEvent {
     pub errors: Vec<String>,
     #[serde(default)]
     pub tok: u64,
+    #[serde(default, rename = "ownTok")]
+    pub own_tok: u64,
+    #[serde(default, rename = "childTok")]
+    pub child_tok: u64,
+    #[serde(default, rename = "inputTok")]
+    pub input_tok: u64,
+    #[serde(default, rename = "outputTok")]
+    pub output_tok: u64,
+    #[serde(default, rename = "tokenBudget")]
+    pub token_budget: u64,
+    #[serde(default)]
+    pub estimated: bool,
     pub model: String,
 }
 
@@ -219,15 +232,67 @@ pub struct RunEvent {
 // ---------------------------------------------------------------------
 #[derive(Debug, Clone)]
 pub struct Store {
+    local: bool,
     pub dir: PathBuf,
+}
+
+// An uninstall removes the MSI-owned pointer, never the user files.
+static PROFILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn profile() -> &'static str {
+    PROFILE.get().map(String::as_str).unwrap_or("portable")
+}
+
+#[cfg(windows)]
+pub fn init_profile() -> std::io::Result<()> {
+    use winreg::{enums::*, RegKey};
+    let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+        r"Software\Vyn Agent",
+        KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+    ) {
+        Ok(k) => k,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let location: String = key.get_value("Location")?;
+    if std::env::current_exe()?.parent() != Some(std::path::Path::new(&location)) {
+        return Ok(());
+    }
+    let mut id: String = key.get_value("Profile")?;
+    if id == "new" {
+        id = format!("{:032x}", rand::random::<u128>());
+        key.set_value("Profile", &id)?;
+    }
+    if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid Vyn profile",
+        ));
+    }
+    let _ = PROFILE.set(id);
+    Ok(())
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Store { dir }
+        Store { dir, local: false }
+    }
+    pub fn local(mut self) -> Self {
+        self.local = true;
+        self
+    }
+    pub fn db(&self) -> Result<Option<crate::local::Db>> {
+        if self.local {
+            Ok(Some(crate::local::Db::connect(&crate::local::path()?)?))
+        } else {
+            Ok(None)
+        }
     }
 
     fn path(&self, name: &str) -> PathBuf {
+        if name == "agent_workspaces.json" {
+            return self.dir.join("profiles").join(profile()).join(name);
+        }
         self.dir.join(name)
     }
 
@@ -267,24 +332,28 @@ impl Store {
 
     // ---- workspaces ----
     pub fn load_workspaces(&self) -> Vec<Workspace> {
-        let list = self
-            .read_json::<Vec<Workspace>>("agent_workspaces.json")
-            .unwrap_or_default();
-        if !list.is_empty() {
-            return list;
-        }
-        // seed ครั้งแรก = โฟลเดอร์ตัวแอปเอง
-        let seed = vec![Workspace {
-            id: WS_ROOT_ID.to_string(),
-            name: data_dir_name(),
-            dir: self.dir.to_string_lossy().to_string(),
-            owner: None,
-        }];
-        let _ = self.save_workspaces(&seed);
-        seed
+        self.try_workspaces().unwrap_or_else(|e| {
+            tracing::error!(%e);
+            vec![]
+        })
+    }
+    pub fn try_workspaces(&self) -> Result<Vec<Workspace>> {
+        let list = if let Some(db) = self.db()? {
+            db.projects()?
+        } else {
+            self.read_json::<Vec<Workspace>>("agent_workspaces.json")
+                .unwrap_or_default()
+        };
+        Ok(list
+            .into_iter()
+            .filter(|w| w.id != WS_ROOT_ID && w.id != WS_DEFAULT_ID)
+            .collect())
     }
 
     pub fn save_workspaces(&self, list: &[Workspace]) -> Result<()> {
+        if let Some(db) = self.db()? {
+            return db.save_projects(list);
+        }
         self.write_json("agent_workspaces.json", &list)
     }
 
@@ -558,6 +627,7 @@ impl Store {
     pub fn append_event(&self, ev: &RunEvent) -> Result<()> {
         let line = serde_json::to_string(ev)?;
         use std::io::Write;
+        std::fs::create_dir_all(&self.dir)?;
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -640,13 +710,6 @@ impl Store {
     }
 }
 
-fn data_dir_name() -> String {
-    std::env::current_dir()
-        .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "thai-agentic".to_string())
-}
-
 /// หาโฟลเดอร์เก็บ state
 /// - `AGENT_DATA_DIR` → ใช้ตามนี้ (เช่นชี้ไปที่โฟลเดอร์โปรเจกต์เพื่อแชร์ state กับเวอร์ชัน JS)
 /// - ถ้า cwd มีไฟล์ state รุ่นเก่าอยู่ → ใช้ cwd (แชร์ state ได้ทันที)
@@ -685,6 +748,19 @@ pub fn read_preview(path: &Path, max_bytes: usize) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_install_ignores_legacy_project_list_without_erasing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("agent_workspaces.json");
+        let contents = r#"[{"id":"old","name":"prior","dir":"prior","owner":null}]"#;
+        std::fs::write(&legacy, contents).unwrap();
+        let store = super::Store::new(dir.path().to_owned());
+        assert!(store.load_workspaces().is_empty());
+        let project =
+            crate::workspace::add_workspace(&store, dir.path().to_str().unwrap(), None).unwrap();
+        assert_eq!(store.load_workspaces()[0].id, project.id);
+        assert_eq!(std::fs::read_to_string(legacy).unwrap(), contents);
+    }
     use super::*;
 
     fn tmp_store(tag: &str) -> (Store, PathBuf) {

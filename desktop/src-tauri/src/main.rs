@@ -3,5 +3,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    thai_agentic_lib::run()
+    vyn_agent_lib::run()
 }

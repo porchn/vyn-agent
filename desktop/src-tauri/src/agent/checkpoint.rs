@@ -7,12 +7,39 @@
 use crate::error::{AppError, Result};
 use crate::state::Store;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const CKPT_CAP: usize = 30;
 pub const MAX_FILE_BYTES: u64 = 300_000;
 pub const MAX_PROJECT_FILES: usize = 120;
 pub const DIFF_MAX_LINES: usize = 600;
+
+/// SHA-256 ของข้อมูลที่ sub เขียนสำเร็จครั้งล่าสุดต่อไฟล์ เก็บเฉพาะในหน่วยความจำ
+#[derive(Debug, Clone, Default)]
+pub struct WrittenFiles(HashMap<PathBuf, [u8; 32]>);
+
+impl WrittenFiles {
+    pub fn record(&mut self, path: &Path, bytes: &[u8]) {
+        self.0.insert(path.to_owned(), Sha256::digest(bytes).into());
+    }
+
+    /// ตรวจทุกไฟล์ก่อนเริ่มคืนค่า เพื่อไม่เขียนทับการแก้ไขที่เกิดหลังงานนี้
+    pub fn verify(&self, checkpoint_count: usize) -> Result<()> {
+        if self.0.len() > checkpoint_count {
+            return Err(AppError::msg("ไม่มี checkpoint ครบทุกไฟล์"));
+        }
+        for (path, expected) in &self.0 {
+            let bytes = std::fs::read(path)
+                .map_err(|_| AppError::msg(format!("อ่าน {} ไม่ได้", path.display())))?;
+            if <[u8; 32]>::from(Sha256::digest(&bytes)) != *expected {
+                return Err(AppError::msg(format!("{} ถูกแก้ไขหลังงานย่อย", path.display())));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// โฟลเดอร์/ไฟล์ที่ข้าม (เหมือน CKPT_SKIP ใน JS)
 const SKIP_DIRS: &[&str] = &[
@@ -85,20 +112,59 @@ fn is_text_file(path: &Path) -> bool {
 // ---------------------------------------------------------------------
 // บันทึก / โหลด record
 // ---------------------------------------------------------------------
+// ใช้ lock เดียวกันสำหรับอ่าน-แก้-เขียน index ของแชทที่รันพร้อมกันในแอป
+static ACTIVE_RUNS: parking_lot::Mutex<Vec<String>> = parking_lot::const_mutex(Vec::new());
+
+/// Main ถือ guard จนจบรอบ เพื่อไม่ให้ประวัติเต็มแล้วลบ snapshot ที่ยังต้อง verify
+pub struct RunPin {
+    store: Store,
+    id: String,
+}
+
+impl RunPin {
+    pub fn new(store: &Store, run_id: &str) -> Self {
+        ACTIVE_RUNS.lock().push(run_id.to_owned());
+        Self { store: store.clone(), id: run_id.to_owned() }
+    }
+}
+
+impl Drop for RunPin {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_RUNS.lock();
+        active.retain(|id| id != &self.id);
+        let list = self.store.load_ckpts();
+        if list.len() > CKPT_CAP {
+            let _ = save_history(&self.store, list, &active);
+        }
+    }
+}
+
 pub fn load_ckpts(store: &Store) -> Vec<CkptRecord> {
+    let _guard = ACTIVE_RUNS.lock();
     store.load_ckpts()
 }
 
-pub fn save_ckpts(store: &Store, list: &[CkptRecord]) -> Result<()> {
-    store.save_ckpts(list)
+/// เรียกขณะถือ ACTIVE_RUNS เท่านั้น เก็บ 30 รายการล่าสุด + งานที่ยังรอย้อนกลับ
+fn save_history(store: &Store, mut list: Vec<CkptRecord>, active: &[String]) -> Result<()> {
+    let mut dropped = Vec::new();
+    if list.len() > CKPT_CAP {
+        for record in list.split_off(CKPT_CAP) {
+            if active.contains(&record.run_id) {
+                list.push(record);
+            } else {
+                dropped.push(record.id);
+            }
+        }
+    }
+    store.save_ckpts(&list)?;
+    for id in dropped {
+        let _ = std::fs::remove_dir_all(store.ckpt_dir().join(id));
+    }
+    Ok(())
 }
 
 fn new_id() -> String {
-    format!(
-        "ck-{:x}{}",
-        crate::agent::playbook::now_ms(),
-        (crate::agent::playbook::now_ms() % 46_656)
-    )
+    format!("ck-{:x}-{:016x}", crate::agent::playbook::now_ms(), rand::random::<u64>())
 }
 
 /// เก็บสำเนาไฟล์ 1 ไฟล์ — ต้องไม่ทำให้ run พัง
@@ -242,17 +308,10 @@ pub fn checkpoint_before(
         None
     }?;
 
-    let mut list = load_ckpts(store);
+    let active = ACTIVE_RUNS.lock();
+    let mut list = store.load_ckpts();
     list.insert(0, rec.clone());
-    let dropped: Vec<CkptRecord> = if list.len() > CKPT_CAP {
-        list.split_off(CKPT_CAP)
-    } else {
-        Vec::new()
-    };
-    let _ = save_ckpts(store, &list);
-    for d in dropped {
-        let _ = std::fs::remove_dir_all(store.ckpt_dir().join(&d.id));
-    }
+    save_history(store, list, &active).ok()?;
     Some(rec)
 }
 
@@ -395,7 +454,8 @@ pub fn diff_checkpoint(store: &Store, id: &str) -> Result<Vec<(String, Vec<DiffL
 
 /// ย้อนกลับไฟล์ทั้งหมดของ checkpoint
 pub fn restore_checkpoint(store: &Store, id: &str) -> Result<Vec<String>> {
-    let rec = load_ckpts(store)
+    let _guard = ACTIVE_RUNS.lock();
+    let rec = store.load_ckpts()
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| AppError::msg(format!("checkpoint not found: {id}")))?;
@@ -403,46 +463,47 @@ pub fn restore_checkpoint(store: &Store, id: &str) -> Result<Vec<String>> {
 
     let mut restored = Vec::new();
     for f in &rec.files {
-        let abs = root.join(&f.rel);
-        // กัน path escape
-        if !abs.starts_with(&root) {
-            continue;
-        }
+        let abs = crate::agent::exec::safe_project_path(&f.rel, &root)?;
         // รอบ #16: ไฟล์ที่ถูกสร้างใหม่ (ไม่มีไฟล์สำรอง) → ย้อนกลับ = ลบไฟล์ทิ้ง
         if f.created {
-            if std::fs::remove_file(&abs).is_ok() {
-                restored.push(f.rel.clone());
+            match std::fs::remove_file(&abs) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
             }
-            continue;
+        } else {
+            if let Some(parent) = abs.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&f.backup, &abs)?;
         }
-        if !Path::new(&f.backup).exists() {
-            continue;
-        }
-        if let Some(parent) = abs.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::copy(&f.backup, &abs).is_ok() {
-            restored.push(f.rel.clone());
-        }
+        restored.push(f.rel.clone());
     }
     Ok(restored)
 }
 
 /// รอบ #17: ย้อนกลับหลาย checkpoint ของงานย่อยชิ้นเดียว
-/// — ย้อนเวลาย้อนหลับ (ใหม่สุดก่อน) เพื่อไม่ให้การคืนค่าทับกันเอง
+/// — คืนค่าจากใหม่สุดก่อน และแจ้งข้อผิดพลาดหากคืนค่าไม่ครบ
 /// — คืนรายการไฟล์ที่ถูกคืนค่า (ไฟล์ที่ถูกสร้างใหม่จะถูกลบทิ้ง)
-pub fn restore_many(store: &Store, ids: &[String]) -> Vec<String> {
+pub fn restore_many(store: &Store, ids: &[String]) -> Result<Vec<String>> {
     let mut restored = Vec::new();
+    let mut failed = Vec::new();
     for id in ids.iter().rev() {
-        if let Ok(files) = restore_checkpoint(store, id) {
-            for f in files {
-                if !restored.contains(&f) {
-                    restored.push(f);
+        match restore_checkpoint(store, id) {
+            Ok(files) => {
+                for f in files {
+                    if !restored.contains(&f) {
+                        restored.push(f);
+                    }
                 }
             }
+            Err(e) => failed.push(format!("{id}: {e}")),
         }
     }
-    restored
+    if !failed.is_empty() {
+        return Err(AppError::msg(failed.join(", ")));
+    }
+    Ok(restored)
 }
 
 #[cfg(test)]

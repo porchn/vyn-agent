@@ -119,8 +119,14 @@ export interface AgentEvent<T = unknown> {
 export type ToolCounts = Record<string, number>;
 
 export interface ActivityCounts {
-  steps: number;
+  goal?: string;
+  phase?: string;
+  check?: string;
+  reviewed?: boolean;
+  taskEvents?: string[];
   tokens: number;
+  usage?: { main: number; sub: number; total: number };
+  budgetStopped?: boolean;
   errors: number;
   queued: number;
   /** จำนวนต่อ tool (web_search, calculator, …) + custom สำหรับ tool ที่ agent สร้างเอง */
@@ -135,7 +141,7 @@ export interface ActivityCounts {
 
 export type ChatEntry =
   | { kind: "user"; id: string; ts: number; text: string }
-  | { kind: "answer"; id: string; ts: number; text: string }
+  | { kind: "answer"; runId?: string; id: string; ts: number; text: string }
   | { kind: "activity"; id: string; ts: number; counts: ActivityCounts; logs: string[]; runs: RunResult[] }
   | { kind: "error"; id: string; ts: number; text: string }
   | { kind: "plan"; id: string; ts: number; plan: PlanPayload };
@@ -169,11 +175,11 @@ export interface TreeNode extends TreeEntry {
 export type ViewMode = "chat" | "project";
 
 /** กล่องโต้ตอบที่เปิดได้ */
-export type DialogKind = "workspace" | "picker" | "account" | null;
+export type DialogKind = "settings" | "workspace" | "create" | "newProject" | "resumeOpen" | "resumeCreate" | "account" | null;
 
 export interface Settings {
+  motion: "off" | "subtle" | "dynamic";
   temp: number | null;
-  maxSteps: number;
   mode: "research" | "code";
   model: string;
   workspaceId: string | null;
@@ -186,8 +192,8 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  motion: "subtle",
   temp: null,
-  maxSteps: 12,
   mode: "research",
   model: "",
   workspaceId: null,
@@ -197,7 +203,7 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 /**
- * id ของ "โฟลเดอร์เริ่มต้น" — ที่อยู่ของแชทที่ไม่ผูกกับโปรเจกต์ (แชททั่วไป)
+ * Legacy ID for general chat. It does not resolve to a directory.
  * ต้องตรงกับ `WS_DEFAULT_ID` ใน Rust (desktop/src-tauri/src/state.rs)
  */
 export const DEFAULT_WS_ID = "ws-default";

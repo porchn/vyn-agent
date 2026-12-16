@@ -5,7 +5,7 @@
 //! - สร้าง worktree แล้วลงทะเบียนเป็น workspace ให้อัตโนมัติ
 
 use crate::error::{AppError, Result};
-use crate::state::{Store, User, Workspace, WS_DEFAULT_ID, WS_ROOT_ID};
+use crate::state::{Store, User, Workspace, WS_ROOT_ID};
 use md5::{Digest, Md5};
 use std::path::{Path, PathBuf};
 
@@ -108,39 +108,11 @@ pub fn validate_rel_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// โฟลเดอร์เริ่มต้น — ที่อยู่ของแชทที่ไม่ผูกกับโปรเจกต์ (แชททั่วไป)
-/// อยู่ใต้ `<data_dir>/general` และถูกสร้างให้อัตโนมัติเมื่อใช้ครั้งแรก
-pub fn default_dir(store: &Store) -> PathBuf {
-    store.dir.join("general")
-}
-
-/// ข้อมูลโปรเจกต์เริ่มต้น (ไม่ถูกลงทะเบียนในไฟล์ — สร้างสดทุกครั้ง)
-pub fn default_workspace(store: &Store) -> Workspace {
-    let dir = default_dir(store);
-    let _ = std::fs::create_dir_all(&dir);
-    Workspace {
-        id: WS_DEFAULT_ID.to_string(),
-        name: "ทั่วไป".to_string(),
-        dir: dir.to_string_lossy().to_string(),
-        owner: None,
-    }
-}
-
-/// รายการโปรเจกต์ทั้งหมดที่ฝั่ง UI เห็น = [โฟลเดอร์เริ่มต้น] + registry
+/// Only explicitly registered project folders.
 pub fn all_workspaces(store: &Store) -> Vec<Workspace> {
-    let mut list = vec![default_workspace(store)];
-    list.extend(load_workspaces(store));
-    list
+    load_workspaces(store)
 }
 
-/// โฟลเดอร์เริ่มต้นของ store (ไม่ต้องผ่าน registry)
-pub fn ensure_default_dir(store: &Store) -> PathBuf {
-    let dir = default_dir(store);
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
-
-/// โหลด registry (seed ครั้งแรก = โฟลเดอร์ตัวแอป)
 pub fn load_workspaces(store: &Store) -> Vec<Workspace> {
     store.load_workspaces()
 }
@@ -155,7 +127,7 @@ pub fn add_workspace(store: &Store, dir: &str, owner: Option<String>) -> Result<
     if !path.is_dir() {
         return Err(AppError::msg(format!("โฟลเดอร์ไม่มีอยู่: {dir}")));
     }
-    let mut list = load_workspaces(store);
+    let mut list = store.try_workspaces()?;
     if list.len() >= 20 {
         return Err(AppError::msg("ถึงลิมิต 20 workspace แล้ว"));
     }
@@ -178,7 +150,7 @@ pub fn add_workspace(store: &Store, dir: &str, owner: Option<String>) -> Result<
 }
 
 pub fn remove_workspace(store: &Store, id: &str) -> Result<()> {
-    let mut list = load_workspaces(store);
+    let mut list = store.try_workspaces()?;
     if id == WS_ROOT_ID {
         return Err(AppError::msg("ลบ workspace หลักไม่ได้"));
     }
@@ -374,15 +346,12 @@ mod tests {
     }
 
     #[test]
-    fn default_workspace_is_first_and_lives_in_general_dir() {
-        let base = std::env::temp_dir().join(format!("ta-ws-default-{}", std::process::id()));
+    fn no_implicit_workspace() {
+        let base = std::env::temp_dir().join(format!("vyn-empty-{}", std::process::id()));
         let store = Store::new(base.clone());
-        let list = all_workspaces(&store);
-        assert_eq!(list[0].id, WS_DEFAULT_ID);
-        assert!(list[0].dir.ends_with("general"));
-        // โฟลเดอร์เริ่มต้นถูกสร้างให้อัตโนมัติ
-        assert!(default_dir(&store).is_dir());
-        let _ = std::fs::remove_dir_all(&base);
+        assert!(all_workspaces(&store).is_empty());
+        assert!(!base.join("general").exists());
+        assert!(!base.join("agent_workspaces.json").exists());
     }
 
     #[test]

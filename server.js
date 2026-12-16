@@ -1,5 +1,5 @@
 /**
- * server.js — Web UI สำหรับ Research Agent (zero dependency)
+ * server.js — Web UI สำหรับ Vyn Agent (zero dependency)
  * รัน: node server.js  แล้วเปิดเบราว์เซอร์ http://localhost:8787
  *
  * Endpoint:
@@ -18,7 +18,8 @@ const { safePathInRoot } = require("./security-guards.js");
 const { readWorkspaceFile, writeWorkspaceFile } = require("./workspace-files.js");
 const { CONFIG, agentLoop, getApiKey, playbookSummary, evalSummary, loadSkills, loadAgentsRules, agentsRulesFor, writeAgentsRulesFor, AGENTS_FILE, loadPlan, loadCkpts, restoreCheckpoint, diffCheckpoint } = require("./research-agent.js");
 
-const PORT = Number(process.env.AGENT_PORT) || 8787;
+const { parseTokenBudget } = require("./token-budget.js");
+const PORT = process.env.AGENT_PORT === "0" ? 0 : Number(process.env.AGENT_PORT) || 8787;
 const ANSI_RE = /\x1b\[[0-9;]*m/g; // ลบสี ANSI ก่อนส่งไปหน้าเว็บ
 const DEFAULT_MODEL = CONFIG.model; // เก็บ default ไว้ restore หลังแต่ละ run
 
@@ -50,6 +51,7 @@ const keyReady = getApiKey().then((k) => { CONFIG.apiKey = k; console.log(`[read
   .catch((e) => { console.error("Key setup failed:", e.message); process.exit(1); });
 
 let running = false; // กันวิ่งแข่งกันเอง (1 task ต่อ 1 process ชั่วคราว)
+let activeRun = null;
 let queuedItem = null; // คิวรอลึก 1 — แทนการ 429 ทันที (งานถัดไปนั่งรอ run ปัจจุบัน)
 
 // ===============================================================
@@ -304,12 +306,16 @@ async function runTask(parsed, res) {
   const modeN = mode === "code" ? "code" : "research"; // กันค่าที่ไม่รู้จัก
   // รอบ #15: โหมดมอบงานย่อย (ไม่ระบุ = เปิด · env AGENT_NO_DELEGATION=1 ปิดบังคับ)
   const useDelegate = parsed.delegate !== false && process.env.AGENT_NO_DELEGATION !== "1";
+  const controller = new AbortController();
+  const runId = crypto.randomUUID();
+  activeRun = { id: runId, userId: parsed._user?.id ?? null, controller };
   // งานจากคิว: header ส่งไปแล้วตอนส่ง event "queued" — ห้าม writeHead ซ้ำ (throw = ค้าง running)
   if (!res.headersSent) {
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
+      "X-Agent-Run": runId,
     });
   }
   const send = (type, data) => {
@@ -318,7 +324,6 @@ async function runTask(parsed, res) {
   let serverKey = null; // v17: key ของเจ้าของเครื่อง (mock ไว้คืนใน finally ถ้า run นี้ใช้ key สมาชิก)
   // ปุ่ม Stop ของ UI → abort → ยกเลิก LLM call + tool ที่กำลังวิ่งจริง
   // (ใช้ response ไม่ใช่ request — req 'close' ไฟร์ตอน body อ่านจบ ไม่ใช่ตอนจบงาน)
-  const controller = new AbortController();
   res.on("close", () => { if (!res.writableEnded) controller.abort(); });
   try {
     await keyReady;
@@ -356,6 +361,7 @@ async function runTask(parsed, res) {
     const answer = await agentLoop(task.trim(), {
       depth: 0,
       temp: useTemp,
+      tokenBudget: parsed.tokenBudget,
       maxSteps: useSteps != null ? useSteps : (modeN === "code" ? 24 : undefined),
       mode: modeN, // "research" (default) | "code" (เพิ่ม run_command/file_edit/file_grep + verification gate)
       trusted: authOff() || u?.role === "admin",
@@ -386,6 +392,7 @@ async function runTask(parsed, res) {
   } finally {
     CONFIG.model = DEFAULT_MODEL; // restore — run ถัดไปกลับไปใช้ default
     try { if (serverKey !== null) CONFIG.apiKey = serverKey; } catch {} // v17: คืน key เจ้าของเครื่อง (ถ้า run นี้ใช้ key ของสมาชิก)
+    activeRun = null;
     running = false;
     try { if (!res.writableEnded) res.end(); } catch {}
     // คิว: มีงานรออยู่ (และ client ยังต่ออยู่) → เริ่มงานนั้นต่อทันที
@@ -400,6 +407,13 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && (req.url === "/" || req.url === "/ui.html")) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return res.end(fs.readFileSync(path.join(__dirname, "ui.html")));
+  }
+
+  if (req.method === "GET" && req.url === "/agent.svg") {
+    const logo = path.join(__dirname, "desktop", "public", "agent.svg");
+    if (!fs.existsSync(logo)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "Content-Type": "image/svg+xml" });
+    return res.end(fs.readFileSync(logo));
   }
 
   // ---- Auth guard: ทุก /api/* ต้อง login (ยกเว้น open list + /api/me) ----
@@ -864,6 +878,19 @@ const server = http.createServer(async (req, res) => {
     }).catch(() => jsonOut(400, { error: "invalid body" }));
   }
 
+  // หยุดเฉพาะรอบที่ระบุ โดยให้สตรีมเปิดจน agent ออกจากงานจริง
+  if (req.method === "POST" && req.url === "/api/stop") {
+    return readBody(req, 512).then(({ runId }) => {
+      const userId = currentUser(req)?.id ?? null;
+      const active = activeRun;
+      if (!active || active.id !== runId || active.userId !== userId) {
+        return jsonOut(404, { error: "ไม่พบงานนี้ที่กำลังทำอยู่" });
+      }
+      active.controller.abort();
+      return jsonOut(200, { ok: true });
+    }).catch(() => jsonOut(400, { error: "invalid body" }));
+  }
+
   // ---- API: ถาม agent (stream) + คิวรอลึก 1 ----
   if (req.method === "POST" && req.url === "/api/ask") {
     // คิวเต็ม (งานวิ่ง + มีของรอ) → 429 ทันที ระดับ headers กัน race
@@ -876,9 +903,15 @@ const server = http.createServer(async (req, res) => {
     req.on("end", async () => {
       let parsed = {};
       try { parsed = JSON.parse(body); } catch {}
-      if (!parsed.task || !String(parsed.task).trim()) {
+      if (!parsed?.task || !String(parsed.task).trim()) {
         res.writeHead(400, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ error: "Missing task" }));
+      }
+      try {
+        parsed.tokenBudget = parseTokenBudget(parsed.tokenBudget);
+      } catch (error) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: error.message }));
       }
       parsed._user = currentUser(req); // v17: run นี้ใช้ key/ค่าของผู้ใช้คนนี้ (null เมื่อ authOff)
       const ws = authorizedWorkspace(parsed.ws, parsed._user);
@@ -888,6 +921,9 @@ const server = http.createServer(async (req, res) => {
       }
       parsed.ws = ws.id;
       if (running) {
+        if (parsed.queue === false) {
+          return jsonOut(409, { error: "Main Agent กำลังทำงาน กรุณารอให้เสร็จก่อน" });
+        }
         if (queuedItem) { // กัน race: คิวถูกกินไประหว่างรอ body
           res.writeHead(429, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "Agent is busy and the queue is full — try again soon" }));
@@ -911,5 +947,7 @@ const server = http.createServer(async (req, res) => {
 
 // เปิดพอร์ตต่อเมื่อ key พร้อมเท่านั้น — ไม่จำเป็นต้องรับ request ตั้งแต่ key ยังไม่แน่
 keyReady
-  .then(() => server.listen(PORT, "127.0.0.1", () => console.log(`Research Agent UI → http://127.0.0.1:${PORT}`)))
+  .then(() => server.listen(PORT, "127.0.0.1", () => console.log(`Vyn Agent UI → http://127.0.0.1:${server.address().port}`)))
   .catch(() => process.exit(1));
+
+module.exports = server;

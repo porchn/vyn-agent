@@ -87,16 +87,13 @@ pub fn normalize_rel(p: &str) -> String {
 
 /// ไฟล์ที่ path นี้อยู่ใน scope ไหม — ใช้กัน sub-agent แตะไฟล์นอกขอบเขต
 pub fn check_scope(rel_path: &str, scope: &[String]) -> bool {
-    let p = normalize_rel(rel_path);
-    if p.is_empty() || p.contains("..") {
+    use super::task_manager::{key, relative};
+    let Ok(rel) = relative(rel_path) else {
         return false;
-    }
+    };
+    let p = key(Path::new(&rel));
     scope.iter().any(|s| {
-        let s = normalize_rel(s);
-        if s.is_empty() {
-            return false;
-        }
-        p == s || p.starts_with(&format!("{s}/"))
+        relative(s).is_ok_and(|s| p.starts_with(key(Path::new(&s))))
     })
 }
 
@@ -203,18 +200,31 @@ impl SubTask {
 /// สถานะของงานย่อยหนึ่งชิ้น
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyStatus {
-    /// ยังไม่ผ่านการตรวจ
-    Open,
-    /// ผ่าน (โดยเครื่องหรือโดย main)
+    Pending,
+    Running,
+    Verifying,
     Passed,
-    /// ไม่ผ่าน — รอสั่งใหม่
-    Failed,
-    /// ไม่ผ่านเกิน cap → main ต้องปรับแผน/ทำเอง
+    Reverting,
+    Reverted,
     Escalated,
 }
 
+impl VerifyStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Verifying => "verifying",
+            Self::Passed => "passed",
+            Self::Reverting => "reverting",
+            Self::Reverted => "reverted",
+            Self::Escalated => "escalated",
+        }
+    }
+}
+
 /// งานย่อยที่มอบหมดใน run นี้ (เก็บใน RunOptions → ใช้ทำ gate)
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Delegated {
     pub id: String,
     pub title: String,
@@ -227,6 +237,9 @@ pub struct Delegated {
     pub checkpoint: Option<String>,
     /// รอบ #17: checkpoint **ทุกอัน** ของงานนี้ (ใช้ย้อนกลับตอน verify ไม่ผ่าน)
     pub ckpt_ids: Vec<String>,
+    pub written: super::checkpoint::WrittenFiles,
+    pub rollback_blocked: bool,
+    pub(super) lease: Option<super::task_manager::Lease>,
     pub summary: String,
 }
 
@@ -239,17 +252,20 @@ impl Delegated {
             brief: String::new(),
             accept,
             scope,
-            status: VerifyStatus::Open,
+            status: VerifyStatus::Verifying,
             retries: 0,
             checkpoint: None,
             ckpt_ids: Vec::new(),
+            written: Default::default(),
+            rollback_blocked: false,
+            lease: None,
             summary: String::new(),
         }
     }
 
     /// งานที่ยังไม่ถูกปิด → run จะจบไม่ได้จนกว่าจะปิดครบ
     pub fn is_open(&self) -> bool {
-        self.status == VerifyStatus::Open || self.status == VerifyStatus::Failed
+        !matches!(self.status, VerifyStatus::Passed | VerifyStatus::Escalated)
     }
 }
 
@@ -412,7 +428,7 @@ mod tests {
     #[test]
     fn delegated_lifecycle() {
         let mut d = Delegated::new("t1", vec![], vec![]);
-        assert_eq!(d.status, VerifyStatus::Open);
+        assert_eq!(d.status, VerifyStatus::Verifying);
         assert!(d.is_open());
         d.status = VerifyStatus::Passed;
         assert!(!d.is_open());
