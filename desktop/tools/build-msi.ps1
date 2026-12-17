@@ -6,15 +6,15 @@ $program = Get-Item -LiteralPath $Exe
 if ($program.VersionInfo.ProductName -ne "Vyn Agent") { throw "Expected a Vyn Agent release" }
 # MSI identity is stable for this release so the same package can repair it.
 # For a later release, bump the installer version and assign a new ProductCode.
-$version = "0.2.1"
+$version = "1.0.0"
 if ($program.VersionInfo.FileVersion -ne $version) { throw "Build the matching application before packaging" }
-$code = "{C40DAF69-983C-4820-A4F1-9D3A87D0DA22}"
+$code = "{07877E32-A1A0-4B3D-9259-77138474EE07}"
 $out = (New-Item -ItemType Directory -Force $OutDir).FullName
 $dest = Join-Path $out "Vyn-Agent-$version-Setup-x64.msi"
 if (Test-Path -LiteralPath $dest) {
   throw "Already published. Reuse the original MSI for repair or bump ProductVersion and ProductCode."
 }
-$work = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("vyn-msi-" + [guid]::NewGuid()))).FullName
+$work = (New-Item -ItemType Directory -Path (Join-Path $out ("vyn-msi-" + [guid]::NewGuid()))).FullName
 $package = "$work\Vyn-Agent.msi"
 function Invoke-MsiMethod($obj,$name,[object[]]$values) {
   $obj.GetType().InvokeMember($name,"InvokeMethod",$null,$obj,([object[]]@($values | ForEach-Object {if ($null -ne $_) { $_.PSObject.BaseObject }})))
@@ -64,7 +64,7 @@ try {
   $upgrade = "{452959B7-0845-4458-824F-E16D44497B5C}"
   Add-MsiTable Property "Property|Value" "s72|l0" Property @(
     "ProductCode|$code","ProductName|Vyn Agent","Manufacturer|Vyn Agent","ProductVersion|$version",
-    "ProductLanguage|1033","UpgradeCode|$upgrade","ARPPRODUCTICON|Vyn.ico","ARPNOMODIFY|1","SecureCustomProperties|PREVIOUSVYN;VYNPROFILE","VYNPROFILE|new","DefaultUIFont|Normal","DoneTitle|Vyn Agent is ready","DoneText|Open Vyn Agent now or find it in the Start menu whenever you are ready.")
+    "ProductLanguage|1033","UpgradeCode|$upgrade","ARPPRODUCTICON|Vyn.ico","ARPNOMODIFY|1","SecureCustomProperties|PREVIOUSVYN;NEWERVYN;VYNPROFILE","VYNPROFILE|new","DefaultUIFont|Normal","DoneTitle|Vyn Agent is ready","DoneText|Open Vyn Agent now or find it in the Start menu whenever you are ready.")
   Add-MsiTable Directory "Directory|Directory_Parent|DefaultDir" "s72|S72|l255" Directory @(
     "TARGETDIR||SourceDir","LocalAppDataFolder|TARGETDIR|.","INSTALLDIR|LocalAppDataFolder|VYNAGENT~Vyn Agent:.",
     "ProgramMenuFolder|TARGETDIR|.")
@@ -94,13 +94,17 @@ try {
   Add-MsiTable Shortcut "Shortcut|Directory_|Name|Component_|Target|Arguments|Description|Hotkey|Icon_|IconIndex|ShowCmd|WkDir" "s72|s72|l128|s72|s72|S255|L255|I2|S72|I2|I2|S72" Shortcut @(
     "StartVyn|ProgramMenuFolder|VYNAGENT~Vyn Agent|Launcher|[#VynLauncher]||Vyn Agent||Vyn.ico|0|1|INSTALLDIR")
   Add-MsiTable Upgrade "UpgradeCode|VersionMin|VersionMax|Language|Attributes|Remove|ActionProperty" "s38|S20|S20|S255|i4|S255|s72" "UpgradeCode|VersionMin|VersionMax|Language|Attributes" @(
-    "$upgrade||$version||512||PREVIOUSVYN")
+    "$upgrade||$version||0||PREVIOUSVYN",
+    "$upgrade|$version|||2||NEWERVYN")
+  Add-MsiTable LaunchCondition "Condition|Description" "s255|l255" Condition @(
+    "Installed OR NOT NEWERVYN|A newer version of Vyn Agent is installed. Use the newer setup to repair it.",
+    "Installed OR VersionNT64|Vyn Agent requires 64-bit Windows.")
   # Opening this MSI again repairs the installed version. Explicit uninstall stays separate.
   Add-MsiTable CustomAction "Action|Type|Source|Target" "s72|i2|S72|L255" Action @(
     "RemovalTitle|51|DoneTitle|Vyn Agent was removed","RemovalText|51|DoneText|Your project files and local data remain on this computer.",
     "OpenApp|210|VynLauncher|","InitializeLocalDB|1042|VynExe|--init-local-db","RepairMode|51|REINSTALLMODE|amus","RepairFeatures|51|REINSTALL|ALL")
   $repair = "Installed AND NOT REMOVE AND NOT ADDLOCAL AND NOT REINSTALL AND NOT UPGRADINGPRODUCTCODE"
-  $cost = @("FindRelatedProducts||25","AppSearch||50","RepairMode|$repair|90","RepairFeatures|$repair|91",
+  $cost = @("FindRelatedProducts||25","AppSearch||50","LaunchConditions||60","RepairMode|$repair|90","RepairFeatures|$repair|91",
     "CostInitialize||800","FileCost||900","CostFinalize||1000")
   # Native full UI only. Silent installs never prompt or launch the app.
   Add-MsiTable Binary "Name|Data" "s72|v0" Name @()
@@ -224,10 +228,11 @@ try {
   }
   [IO.File]::Copy($package, $dest, $false)
   Get-Item -LiteralPath $dest
+  Get-FileHash -LiteralPath $dest -Algorithm SHA256
 } finally {
   Pop-Location
   foreach ($object in @($sum,$db,$wi)) { if ($object) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) } }
-  if ((Split-Path $work -Leaf) -match '^vyn-msi-[a-f0-9-]{36}$' -and (Split-Path $work -Parent) -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')) {
+  if ((Split-Path $work -Leaf) -match '^vyn-msi-[a-f0-9-]{36}$' -and (Split-Path $work -Parent) -eq [IO.Path]::GetFullPath($out).TrimEnd('\')) {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

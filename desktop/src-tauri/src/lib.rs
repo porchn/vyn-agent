@@ -173,7 +173,26 @@ fn prepare_local() -> error::Result<()> {
     let db=local::Db::connect(&local::path()?)?;
     db.transaction(||data::prune(&db))
 }
+// Smoke-test the packaged executable without touching the installed profile.
+fn check_startup() -> error::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("check.db");
+    let legacy = dir.path().join("empty");
+    local::Db::initialize(&file, &legacy)?;
+    local::Db::initialize(&file, &legacy)?;
+    let db = local::Db::connect(&file)?;
+    db.transaction(|| data::prune(&db))
+}
+
+#[test]
+fn isolated_startup() {
+    check_startup().unwrap();
+}
+
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--self-check")) {
+        std::process::exit(if check_startup().is_ok() { 0 } else { 1 });
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--init-local-db")) {
         std::process::exit(
             if prepare_local().is_ok() && state::profile() != "portable" {

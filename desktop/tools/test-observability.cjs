@@ -36,5 +36,14 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(calls.at(-1),["rate_run",{id:"test",rating}]);
     assert.equal(render().filter(n=>n["aria-pressed"]).length,rating===0?0:1);
   }
+  run.events.push({kind:"verification",name:"recheck",status:"failed",ms:12,extra:{source:"machine",failed:1,passed:0}});
+  const toggle=()=>render().find(n=>n.type==="button" && n["aria-pressed"]!==undefined && JSON.stringify(n.children).includes("ปัญหา"));
+  toggle().onClick();
+  const filtered=JSON.stringify(render());
+  assert(filtered.includes("recheck"));
+  assert(!filtered.includes("file_read"));
+  render().find(n=>n.type==="button" && n["aria-pressed"]).onClick();
+  assert(JSON.stringify(render()).includes("file_read"));
+  console.log("PASS issue filter and restoration");
   console.log("PASS run details, model, verification, tool, feedback, change and undo");
 })().catch(e=>{console.error(e);process.exitCode=1});

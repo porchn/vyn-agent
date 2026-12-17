@@ -206,6 +206,14 @@ impl<'a> Job<'a> {
                 .map(|v| relative(v.as_str().unwrap_or("")))
                 .collect::<Result<_>>()?;
         }
+        // Reject invalid input rather than silently truncating the acceptance contract.
+        if let Some(raw) = args.get("accept") {
+            if raw.as_array().map(Vec::len) != Some(task.accept.len()) {
+                return Err(AppError::msg(format!(
+                    "accept requires at most {} nonempty strings", super::delegate::MAX_ACCEPT
+                )));
+            }
+        }
         let retry = if let Some(d) = list.iter_mut().find(|d| d.id == task.id) {
             if d.rollback_blocked {
                 return Err(AppError::msg(format!(
@@ -219,6 +227,23 @@ impl<'a> Job<'a> {
                     d.id,
                     d.status.label()
                 )));
+            }
+            // An omitted retry scope inherits the original grant. Explicit [] stays read-only.
+            if args.get("scope").is_none() {
+                task.scope.clone_from(&d.scope);
+            } else if task.scope.iter().any(|p| !d.scope.contains(p)) {
+                return Err(AppError::msg("retry cannot expand its original file scope"));
+            }
+            for criterion in &d.accept {
+                if !task.accept.contains(criterion) {
+                    task.accept.push(criterion.clone());
+                }
+            }
+            if task.accept.len() > super::delegate::MAX_ACCEPT {
+                return Err(AppError::msg("retry must retain original acceptance criteria within limit"));
+            }
+            if task.goal.is_empty() {
+                task.goal.clone_from(&d.goal);
             }
             d.status = VerifyStatus::Pending;
             true
@@ -322,6 +347,21 @@ mod tests {
 
     fn job(id: &str, scope: &[&str]) -> Value {
         json!({"id":id,"brief":"test","scope":scope})
+    }
+
+    #[test]
+    fn retry_preserves_contract_and_cannot_expand_access() {
+        let opts = RunOptions::default();
+        let mut task = Delegated::new("t", vec!["file:a exists".into()], vec!["a".into()]);
+        task.status = VerifyStatus::Reverted;
+        opts.delegated.lock().push(task);
+        assert!(Job::reserve(&opts, &job("t", &["b"])).is_err());
+        assert!(Job::reserve(&opts, &json!({"brief":"b","accept":["a","b","c","d","e"]})).is_err());
+        let retry = Job::reserve(&opts, &json!({"id":"t","brief":"fix","accept":["review"]})).unwrap();
+        assert_eq!(retry.task.scope, vec!["a"]);
+        assert_eq!(retry.task.accept, vec!["review", "file:a exists"]);
+        drop(retry);
+        assert!(Job::reserve(&opts, &job("t", &[])).unwrap().task.scope.is_empty());
     }
 
     #[test]
@@ -435,7 +475,7 @@ mod tests {
             let mut a = Job::reserve(&opts, &args).unwrap();
             let lease = a.start(root, "owner", &opts.emit).await.unwrap();
             let verify =
-                |r: &str| task_verify(&json!({"id":"a","result":r}), &store, &opts, &opts.emit);
+                |r: &str| task_verify(&json!({"id":"a","result":r,"evidence":["reviewed source"]}), &store, &opts, &opts.emit);
             assert!(verify("pass").starts_with("Error:"));
             a.finish(
                 lease,

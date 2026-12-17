@@ -19,6 +19,8 @@ function MemoryList({scope}:{scope:string}){
   const [rows,set]=useState<Note[]>([]);
   const [draft,edit]=useState<Note|null>(null);
   const [search,filter]=useState("");
+  const [kind,setKind]=useState("");
+  const [history,showHistory]=useState(false);
   const [busy,wait]=useState(false);
   const [error,fail]=useState("");
   async function refresh(save:Note|null=null,remove:string|null=null){
@@ -27,11 +29,31 @@ function MemoryList({scope}:{scope:string}){
     catch(e){fail(String(e))}finally{wait(false)}
   }
   useEffect(()=>{void refresh()},[scope]);
-  const visible=rows.filter(n=>[n.key,n.note,labels[n.kind]].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const current=new Set<string>();
+  const archived=new Set<string>();
+  for(const n of rows){
+    if(n.kind!=="decision")continue;
+    const key=n.key.toLowerCase();
+    if(current.has(key))archived.add(n.id);
+    current.add(key);
+  }
+  const terms=search.trim().toLowerCase().split(/\s+/);
+  const visible=rows.filter(n=>{
+    if((kind && kind!==n.kind)||(!history && archived.has(n.id)))return false;
+    const text=[n.key,n.note,labels[n.kind]].join(" ").toLowerCase();
+    return terms.every(term=>text.includes(term));
+  });
   return <>
     <p>{scope?"ใช้เฉพาะโปรเจกต์นี้ เพิ่มการตัดสินใจด้วยชื่อเดิมเพื่อเก็บประวัติ ระบบจะเลือกใช้รายการล่าสุด":"ใช้ได้ทุกแชต เพิ่มข้อมูลที่ต้องการให้จำเองได้ที่นี่"} ข้อมูลที่เลือกใช้อาจส่งไปยังโมเดล หลีกเลี่ยงรหัสผ่านและคีย์</p>
     <div className="local-row"><input className="ctl" placeholder="ค้นหาความจำ" value={search} onChange={e=>filter(e.target.value)}/>
     <button className="ghost" disabled={busy||!!draft} onClick={()=>edit({id:"",scope,kind:scope?"project":"personal",key:"",note:"",updated:0})}>+ เพิ่มความจำ</button></div>
+    {scope&&<div className="local-row">
+      <select className="ctl" aria-label="กรองประเภทความจำ" value={kind} onChange={e=>setKind(e.target.value)}>
+        <option value="">ทุกประเภท</option>
+        {["project","decision","lesson"].map(k=><option key={k} value={k}>{labels[k]}</option>)}
+      </select>
+      {archived.size>0&&<label><input type="checkbox" checked={history} onChange={e=>showHistory(e.target.checked)}/> รวมการตัดสินใจเดิม ({archived.size})</label>}
+    </div>}
     {draft&&<form onSubmit={e=>{e.preventDefault();void refresh(draft)}}>
       {scope&&<select className="ctl" aria-label="ประเภท" value={draft.kind} onChange={e=>edit({...draft,kind:e.target.value})}>{["project","decision","lesson"].map(k=><option key={k} value={k}>{labels[k]}</option>)}</select>}
       <input className="ctl" required maxLength={100} placeholder="หัวข้อ" value={draft.key} onChange={e=>edit({...draft,key:e.target.value})}/>
@@ -40,9 +62,9 @@ function MemoryList({scope}:{scope:string}){
     </form>}
     {error&&<p role="alert">{error}</p>}
     <div className="local-list">{!busy&&!visible.length&&!error&&<small>ไม่พบรายการ</small>}{visible.map(n=><article key={n.id}>
-      <small>{labels[n.kind]} · {new Date(n.updated).toLocaleString("th-TH")}</small>
+      <small>{labels[n.kind]} · {new Date(n.updated).toLocaleString("th-TH")}{archived.has(n.id)?" · ประวัติเดิม ไม่ส่งให้โมเดล":""}</small>
       <div><b>{n.key}</b></div><p>{n.note}</p>
-      <button className="mini" disabled={busy||!!draft} onClick={()=>edit(n)}>แก้ไข</button>
+      <button className="mini" disabled={busy||!!draft} onClick={()=>edit(n.kind==="decision"?{...n,id:""}:n)}>{n.kind==="decision"?"สร้างฉบับใหม่":"แก้ไข"}</button>
       <button className="mini" disabled={busy||!!draft} onClick={()=>{if(confirm("ลบความจำนี้?"))void refresh(null,n.id)}}>ลบ</button>
     </article>)}</div>
   </>;

@@ -30,7 +30,10 @@ impl EditReview {
         // Mirror EditReview.record in research-agent.js.
         static INSPECTION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         if !INSPECTION.get_or_init(|| regex::Regex::new(r"(?i)^(?:(?:echo|printf|pwd|ls|cat|head|tail|whoami|which|true|env|dir|cd)(?:\s|$)|git\s+(?:status|log|branch)(?:\s|$)|\S+\s+(?:--version|-v)$)").unwrap()).is_match(cmd.trim()) {
-            self.batch.push((cmd.to_string(), code));
+            let command = cmd.trim();
+            if !command.is_empty() {
+                self.batch.push((command.to_string(), code));
+            }
         }
     }
 
@@ -74,6 +77,16 @@ impl EditReview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_command_is_not_evidence() {
+        let mut review = EditReview::default();
+        review.changed = true;
+        review.finish_batch();
+        review.record("   ", 0);
+        review.finish_batch();
+        assert!(review.gap().is_some());
+    }
+
     #[test]
     fn same_batch_or_stale_success_is_not_evidence() {
         let mut r = EditReview::default();

@@ -70,6 +70,7 @@ pub const PLAN_RULES: &str = r#"
 /// ⚠️ parity: คู่กับ DELEGATE_RULES ใน research-agent.js (คำต่อคำ)
 pub const DELEGATE_RULES: &str = r#"
 == DELEGATION (main agent) ==
+- For task_verify pass, supply a nonempty evidence array with concrete file:line references or check output. Failed file checks cannot be overridden. On retry use the same id, retain acceptance criteria, and never expand scope.
 - งานเล็กทำเอง แบ่งเฉพาะงานอิสระที่ตรวจได้ สูงสุด 4 งาน ใช้ research_subagent ระบุ goal, id ไม่ซ้ำ และ brief ≤600 ตัวอักษรที่จบในตัว
 - scope ระบุไฟล์หรือโฟลเดอร์ไม่ซ้อนกัน ≤5 path รวมถึงไฟล์ใหม่ ว่างคืออ่านเท่านั้น เมื่อ scope busy ให้ตรวจงานค้างก่อนลองใหม่
 - accept เช่น file:src/a.js contains:hello เครื่องตรวจผ่านครบปิดอัตโนมัติ ที่เหลือตรวจ diff แล้ว task_verify (pass | fail | escalate) พร้อมเหตุผลและ file:line

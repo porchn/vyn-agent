@@ -1,3 +1,4 @@
+import { AnswerPreviews } from "./Preview";
 import RunHistory from "./RunHistory";
 import { useEffect, useRef, useState } from "react";
 import { isAgentBusy, store, TOOL_ICONS, TOOL_LABELS, type StoreState } from "../store";
@@ -218,6 +219,7 @@ function AnswerBubble({
       </div>
 
       <Markdown text={text} />
+      {!running && <AnswerPreviews text={text}/> }
 
       {/* ---- สถานะการทำงาน: ข้อความ + ไอคอน ไม่แยกกล่อง ---- */}
       {activity && <StatusLine activity={activity} status={running ? "running" : "done"} since={activity.ts} />}

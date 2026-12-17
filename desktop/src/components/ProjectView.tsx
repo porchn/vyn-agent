@@ -1,3 +1,4 @@
+import { canPreview, Preview } from "./Preview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RUNS_TAB, store, type StoreState } from "../store";
 import Icon from "./icons";
@@ -291,6 +292,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
   // รายการที่กำลังลาก (เก็บไว้ให้ drop handler รู้ว่าอะไรกำลังถูกลาก)
   const dragSrc = useRef<string | null>(null);
 
+  const [previewPath,setPreviewPath] = useState<string | null>(null);
   const activeTab = state.editorTabs.find((t) => t.path === state.activeTab);
   const dirty = activeTab ? activeTab.content !== activeTab.original : false;
   const runs = useMemo(
@@ -550,6 +552,11 @@ export default function ProjectView({ state }: { state: StoreState }) {
                     {activeTab.path}
                   </span>
                   <span className="spacer" />
+                  {canPreview(activeTab.path) && <button className="small" type="button"
+                    aria-pressed={previewPath === activeTab.path}
+                    onClick={() => setPreviewPath(previewPath === activeTab.path ? null : activeTab.path)}>
+                    {previewPath === activeTab.path ? "แก้ไข" : "ดูตัวอย่าง"}
+                  </button>}
                   <span className="editor-status">
                     {saving
                       ? "กำลังบันทึก…"
@@ -565,6 +572,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
                     บันทึก
                   </button>
                 </div>
+                {previewPath === activeTab.path ? <Preview key={activeTab.path} path={activeTab.path} text={activeTab.content}/> : <>
                 <CodeEditor
                   value={activeTab.content}
                   path={activeTab.path}
@@ -575,6 +583,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
                   บรรทัด {pos.line} · คอลัมน์ {pos.col}
                   {dirty ? " · ยังไม่บันทึก" : ""}
                 </div>
+                </>}
               </>
             )}
           </div>

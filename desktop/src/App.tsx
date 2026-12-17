@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import Ambient from "./components/Ambient";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { store } from "./store";
-import Sidebar from "./components/Sidebar";
+import Schedule from "./components/Schedule";
 import TopBar from "./components/TopBar";
 import ChatPane from "./components/ChatPane";
 import InputBar from "./components/InputBar";
@@ -93,7 +93,7 @@ export default function App() {
   if (!state.loaded) return <main role="status">{state.error || "Opening Vyn Agent…"}</main>;
   return (
     <div className={collapsed ? "app collapsed" : "app"}>
-      {!collapsed && <Sidebar state={state} />}
+      <Schedule collapsed={collapsed} state={state}/>
       <main className="main">
         {state.dialog==="settings" ? <WorkspaceDialog key="settings" state={state}/> : <>
         <TopBar state={state} onOpenPanel={setDrawer} collapsed={collapsed} onToggle={() => setCollapsed(v => !v)} />

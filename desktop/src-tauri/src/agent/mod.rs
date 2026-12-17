@@ -764,7 +764,7 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         if !opts.no_banner {
             log("══════════ FINAL ANSWER ══════════".to_string());
         }
-        outcome = Some(if errors.is_empty() && gap.is_none() {
+        outcome = Some(if errors.is_empty() && gap.is_none() && escalated.is_empty() {
             "ok"
         } else {
             "answered-with-errors"
@@ -784,6 +784,10 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
         )
         .await;
 
+        if !escalated.is_empty() {
+            let warning = gap.unwrap_or("");
+            return Ok(format!("ยังมีงานย่อยที่ไม่ผ่านการตรวจรับ: {} {warning}\n\n{}", escalated.join(", "), msg.content));
+        }
         return Ok(match gap {
             Some(reason) => format!("ข้อจำกัดในการตรวจงาน — {reason}\n\n{}", msg.content),
             None => msg.content,
@@ -1488,7 +1492,7 @@ async fn delegate_tasks(
     }
 
     // ผ่านเต็มทุกเกณฑ์ (ไม่เหลือเกณฑ์ที่ต้องให้ main ตัดสิน) → ปิดงานอัตโนมัติ
-    let status = if !checks.is_empty() && failed.is_empty() && semantic.is_empty() {
+    let status = if !report.starts_with("Stopped:") && !checks.is_empty() && failed.is_empty() && semantic.is_empty() {
         delegate::VerifyStatus::Passed
     } else {
         delegate::VerifyStatus::Verifying
@@ -1503,7 +1507,9 @@ async fn delegate_tasks(
     }
 
     // ---- รายงานกลับให้ main ----
-    let notes = if semantic.is_empty() {
+    let notes = if report.starts_with("Stopped:") {
+        "Worker stopped before completion. Inspect partial changes before accepting, retrying or escalating.".to_owned()
+    } else if semantic.is_empty() {
         if status == delegate::VerifyStatus::Passed {
             "ผ่านเกณฑ์เครื่องครบ — ไม่ต้องตรวจซ้ำ".to_string()
         } else if checks.is_empty() {
@@ -1606,6 +1612,19 @@ fn task_verify(args: &Value, store: &Store, opts: &RunOptions, emit: &EventSink)
     if let Some(v)=verdict{crate::observe::event("verification",&crate::observe::token(&id)[..12],v,0,json!({"source":"main"}));}
     match result.as_str() {
         "pass" | "passed" | "ok" => {
+            if evidence.is_empty() {
+                return format!("Error: task {id} requires evidence such as file:line or check output");
+            }
+            let checks: Vec<_> = d.accept.iter().filter_map(|a| delegate::parse_accept(a)).collect();
+            if !checks.is_empty() {
+                let Some(root) = opts.root.as_deref() else {
+                    return format!("Error: task {id} cannot verify files without a project root");
+                };
+                let (_, failures) = delegate::run_machine_check(root, &checks);
+                if !failures.is_empty() {
+                    return format!("Error: task {id} failed checks: {}. Use fail to roll back and retry, or escalate.", failures.join(", "));
+                }
+            }
             d.status = delegate::VerifyStatus::Passed;
             d.lease.take();
             task_manager::log(emit, &d.id, d.status);
@@ -1812,6 +1831,20 @@ mod tests {
     }
 
     /// task_verify: pass → ปิดงาน · fail → ยัง retry ได้ 1 ครั้ง · escalate → ปิดแบบ escalate
+    #[test]
+    fn manual_approval_requires_evidence_and_current_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = RunOptions { root: Some(dir.path().to_owned()), ..Default::default() };
+        let store = Store::new(dir.path().to_owned());
+        opts.delegated.lock().push(delegate::Delegated::new("x", vec!["file:a.txt contains:ready".into()], vec![]));
+        let approve = |proof: Value| task_verify(&json!({"id":"x","result":"pass","evidence":proof}), &store, &opts, &opts.emit);
+        assert!(approve(json!(["a.txt:1"])).contains("failed checks"));
+        std::fs::write(dir.path().join("a.txt"), "ready").unwrap();
+        assert!(approve(json!([" "])).contains("requires evidence"));
+        assert!(!approve(json!(["a.txt:1"])).starts_with("Error"));
+        assert_eq!(opts.delegated.lock()[0].status, delegate::VerifyStatus::Passed);
+    }
+
     #[test]
     fn task_verify_updates_status() {
         let opts = RunOptions::default();

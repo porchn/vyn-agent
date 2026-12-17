@@ -96,7 +96,7 @@ pub fn list_root_entries(root: &Path) -> Vec<String> {
     out
 }
 
-const PROTECTED_RE: &str = r"(?i)(?:^|[\\/])(?:openrouter_key|node_modules|\.git|\.agent_memory|agent_playbook\.json|agent-events\.jsonl|\.env(?:\.[^\\/]*)?)(?:[\\/]|$)";
+const PROTECTED_RE: &str = r"(?i)(?:^|[\\/])(?:\.?openrouter_key|node_modules|\.git|\.agent_memory|agent_playbook\.json|agent-events\.jsonl|\.env(?:\.[^\\/]*)?)(?:[\\/]|$)";
 
 static TEXT_EXT: Lazy<Regex> = Lazy::new(|| Regex::new(TEXT_EXT_RE).expect("ext regex"));
 static PROTECTED: Lazy<Regex> = Lazy::new(|| Regex::new(PROTECTED_RE).expect("protected regex"));
@@ -252,9 +252,10 @@ pub async fn run_tool(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String>
         "web_search" => tool_web_search(args, ctx).await,
         "calculator" => tool_calculator(args),
         "js_eval" => tool_js_eval(args, ctx).await,
+        "desktop_action" => crate::commands::desktop_action::run(args, ctx).await,
         "file_list" => tool_file_list(args, ctx),
-        "file_read" => tool_file_read(args, ctx),
-        "file_write" => tool_file_write(args, ctx),
+        "file_read" => tool_file_read(args, ctx).await,
+        "file_write" => tool_file_write(args, ctx).await,
         "run_command" => tool_run_command(args, ctx).await,
         "file_edit" => tool_file_edit(args, ctx),
         "file_grep" => tool_file_grep(args, ctx),
@@ -572,9 +573,30 @@ pub fn read_slice(
     Ok(out)
 }
 
-fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
+fn wiki_links(text: &str) -> Vec<String> {
+    let pattern = regex::Regex::new(r"\[\[([^\[\]\r\n|]{1,512})(?:\|[^\]\r\n]*)?\]\]").unwrap();
+    let mut seen = std::collections::HashSet::new();
+    pattern.captures_iter(text)
+        .map(|c| c[1].trim().to_owned())
+        .filter(|link| !link.is_empty() && seen.insert(link.clone()))
+        .take(100).collect()
+}
+
+#[test]
+fn note_links_preserve_sections_and_ignore_aliases() {
+    assert_eq!(wiki_links("[[A|alias]] [[A]] ![[B#section]]"), vec!["A", "B#section"]);
+}
+
+#[path = "documents.rs"]
+mod documents;
+
+async fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let rel = arg_str(args, "path");
     let abs = safe_project_path(&rel, &ctx.root)?;
+    if let Some(ext) = documents::format(&abs) {
+        let text = documents::read(&abs, &ext).await?;
+        return read_slice(&text, &rel, arg_int(args, "offset"), arg_int(args, "limit"));
+    }
     if !is_project_text_file(&abs) {
         return Err(AppError::msg("ไฟล์ชนิดนี้ไม่รองรับการอ่านแบบข้อความ"));
     }
@@ -582,6 +604,12 @@ fn tool_file_read(args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Err(AppError::msg(format!("File not found: {rel}")));
     }
     let text = std::fs::read_to_string(&abs)?;
+    if args.get("wiki_links").and_then(Value::as_bool) == Some(true) {
+        if !rel.to_ascii_lowercase().ends_with(".md") {
+            return Err(AppError::msg("wiki_links requires a Markdown note"));
+        }
+        return Ok(json!({"links":wiki_links(&text),"limit":100}).to_string());
+    }
     read_slice(&text, &rel, arg_int(args, "offset"), arg_int(args, "limit"))
 }
 
@@ -609,7 +637,7 @@ fn check_write_target(rel: &str, abs: &Path, root: &Path, scope: &Option<Vec<Str
     Ok(())
 }
 
-fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
+async fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
     let rel = arg_str(args, "path");
     let content = args
         .get("content")
@@ -620,6 +648,13 @@ fn tool_file_write(args: &Value, ctx: &ToolCtx) -> Result<String> {
     // รอบ #16: sub-agent เขียนได้เฉพาะใน scope ที่ main อนุญาต (รวมไฟล์ที่ยังไม่มี)
     // main agent (ไม่มี scope) เขียนได้แค่ใน reports/ เหมือนเดิม
     check_write_target(&rel, &abs, &ctx.root, &ctx.scope)?;
+    if let Some(ext) = documents::format(&abs) {
+        if ctx.depth > 0 || !ctx.trusted {
+            return Err(AppError::msg("Only a trusted main agent can export documents"));
+        }
+        let size = documents::write(&abs, &ext, &content).await?;
+        return Ok(format!("Saved {size} bytes to {rel}"));
+    }
     if !is_text_ext(&abs) {
         return Err(AppError::msg(
             "Only text file extensions are allowed (md/txt/json/csv/js/ts/jsx/html/css/py/sh/bat/ps1/yml)",

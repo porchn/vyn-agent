@@ -2666,3 +2666,12 @@ textarea.editor {
 .local-list article {background:var(--surface-1);border-radius:12px;padding:16px;margin:6px 0}
 .local-panel small {color:var(--fg-3)}
 .local-panel [role=alert] {color:var(--danger,#d65e54)}
+
+.artifact-preview { flex: 1; min-height: 0; overflow: auto; padding: 18px; line-height: 1.6; overflow-wrap: anywhere; user-select: text; }
+.artifact-preview table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.artifact-preview td { border: 1px solid #8885; padding: 5px 10px; white-space: pre-wrap; min-width: 7em; }
+.artifact-preview tr:nth-child(odd) { background: #8881; }
+.artifact-preview pre { overflow: auto; }
+.msg-answer details:has(.artifact-preview), .msg-answer details:has(>summary) { margin-block: 8px; }
+.msg-answer details > summary { cursor: pointer; font-size: 13px; }
+.msg-answer .artifact-preview { max-height: 45vh; border: 1px solid #8885; border-radius: 10px; }

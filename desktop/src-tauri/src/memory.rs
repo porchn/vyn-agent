@@ -97,12 +97,61 @@ pub fn remember(store: &Store, root: &Path, kind: &str, key: &str, note: &str) -
     db.transaction(|| write(&db, n, true))?;
     Ok(true)
 }
+// Thai phrases often contain no whitespace. Use short overlapping fragments
+// as a low-weight fallback, never as a replacement for an exact match.
+fn thai_fragments(query: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    query
+        .split(|c: char| !('\u{0e01}'..='\u{0e4e}').contains(&c))
+        .flat_map(|word| {
+            let chars: Vec<char> = word.chars().collect();
+            chars
+                .windows(5)
+                .map(|s| s.iter().collect::<String>())
+                .collect::<Vec<_>>()
+        })
+        .filter(|s| seen.insert(s.clone()))
+        .take(128)
+        .collect()
+}
+
+fn excerpt(note: &str, anchor: Option<&str>) -> String {
+    let Some(anchor) = anchor.filter(|_| note.chars().count() > 600) else {
+        return note.chars().take(600).collect();
+    };
+    let lower = note.to_lowercase();
+    let pos = lower
+        .find(anchor)
+        .map(|i| lower[..i].chars().count())
+        .unwrap_or(0);
+    let start = pos
+        .saturating_sub(160)
+        .min(note.chars().count().saturating_sub(599));
+    if start == 0 {
+        return note.chars().take(600).collect();
+    }
+    format!(
+        "…{}",
+        note.chars().skip(start).take(599).collect::<String>()
+    )
+}
+
 fn retrieve(db: &Db, scope: &str, q: &str, personal: bool) -> Result<String> {
     let mut rows = list(db, scope)?;
     if personal && !scope.is_empty() {
         rows.extend(list(db, "")?);
     }
     let query = q.to_lowercase();
+    let fragments = thai_fragments(&query);
+    let mut unique = std::collections::HashSet::new();
+    let terms: Vec<_> = query
+        .split_whitespace()
+        .flat_map(|part| {
+            part.split(|c: char| !c.is_alphanumeric() && !('\u{0e31}'..='\u{0e4e}').contains(&c))
+        })
+        .filter(|t| t.chars().count() > 1 && unique.insert(*t))
+        .take(64)
+        .collect();
     let mut ranked = vec![];
     let mut seen = std::collections::HashSet::new();
     for n in rows {
@@ -111,32 +160,42 @@ fn retrieve(db: &Db, scope: &str, q: &str, personal: bool) -> Result<String> {
             continue;
         }
         let text = n.note.to_lowercase();
+        let mut anchor = None;
         let mut score = if query.contains(&k) { 10 } else { 0 };
-        for term in query
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| t.chars().count() > 1)
-            .take(64)
-        {
+        for &term in &terms {
             if k.contains(term) {
                 score += 3
             } else if text.contains(term) {
+                anchor.get_or_insert(term);
                 score += 1
+            }
+        }
+        if score == 0 {
+            let matches: Vec<_> = fragments
+                .iter()
+                .filter(|s| k.contains(s.as_str()) || text.contains(s.as_str()))
+                .take(4)
+                .collect();
+            if matches.len() >= 2 {
+                score = matches.len() as i32;
+                anchor = matches
+                    .into_iter()
+                    .find(|s| text.contains(s.as_str()))
+                    .map(String::as_str);
             }
         }
         if personal && n.kind == "personal" {
             score += 2
         }
         if score > 0 {
-            ranked.push((score, n));
+            ranked.push((score, n, anchor));
         }
     }
-    ranked.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    ranked.sort_by_key(|(s, _, _)| std::cmp::Reverse(*s));
     let items: Vec<_> = ranked
         .into_iter()
         .take(6)
-        .map(|(_, n)| {
-            serde_json::json!([n.kind, n.key, n.note.chars().take(600).collect::<String>()])
-        })
+        .map(|(_, n, anchor)| serde_json::json!([n.kind, n.key, excerpt(&n.note, anchor)]))
         .collect();
     if items.is_empty() {
         return Ok(String::new());
@@ -231,6 +290,36 @@ pub fn memories(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thai_sentence_finds_late_evidence_only_in_selected_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("memory.db");
+        Db::initialize(&p, tmp.path()).unwrap();
+        let db = Db::connect(&p).unwrap();
+        for scope in ["alpha", "beta"] {
+            write(
+                &db,
+                Note {
+                    id: String::new(),
+                    updated: 0,
+                    scope: scope.into(),
+                    kind: "lesson".into(),
+                    key: "Windows".into(),
+                    note: format!("{}แก้ปัญหาการติดตั้งโดยใช้ตัวซ่อม {scope}", "ก".repeat(900)),
+                },
+                true,
+            )
+            .unwrap();
+        }
+        let q = "ช่วยตรวจการติดตั้งใหม่หน่อย";
+        let text = retrieve(&db, "alpha", q, true).unwrap();
+        assert!(text.contains("ตัวซ่อม alpha"));
+        assert!(!text.contains("beta"));
+        assert!(retrieve(&db, "", q, true).unwrap().is_empty());
+        assert!(retrieve(&db, "alpha", "ทดสอบภาษาอื่น", true)
+            .unwrap()
+            .is_empty());
+    }
     #[test]
     fn scoped_recall_and_history() {
         let tmp = tempfile::tempdir().unwrap();

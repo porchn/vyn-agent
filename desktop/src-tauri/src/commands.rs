@@ -404,7 +404,11 @@ struct RunCtx {
 }
 
 /// เริ่ม run (ของแชทที่จองไว้)
+#[path = "desktop_action.rs"]
+pub(crate) mod desktop_action;
+
 fn start_run(app: AppHandle, state: &AppState, run: QueuedRun, signal: Arc<AtomicBool>) {
+    let _ = desktop_action::APP.set(app.clone());
     let ctx = RunCtx {
         app: app.clone(),
         agent: state.agent.clone(),

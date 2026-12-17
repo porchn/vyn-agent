@@ -48,3 +48,12 @@ foreach($page in "Welcome","UpdateApp","RepairApp","RemoveApp","SetupProgress","
  Assert-InstallerRow "SELECT * FROM Control WHERE Dialog_='$page' AND Control='Logo' AND Attributes=7340033 AND Text='VynMark'"
 }
 Write-Output "PASS native 48px icon on all eight setup pages"
+Assert-InstallerRow "SELECT * FROM Upgrade WHERE ActionProperty='PREVIOUSVYN' AND Attributes=0"
+Assert-InstallerRow "SELECT * FROM Upgrade WHERE ActionProperty='NEWERVYN' AND Attributes=2"
+Assert-InstallerRow "SELECT * FROM CustomAction WHERE Action='RepairMode' AND Target='amus'"
+Assert-InstallerRow "SELECT * FROM CustomAction WHERE Action='RepairFeatures' AND Target='ALL'"
+foreach($table in "InstallUISequence","InstallExecuteSequence"){
+ Assert-InstallerRow "SELECT * FROM $table WHERE Action='LaunchConditions' AND Sequence=60"
+ Assert-InstallerRow "SELECT * FROM $table WHERE Action='RepairFeatures' AND Sequence=91"
+}
+Write-Output "PASS upgrade detection, downgrade guard, repair and silent sequence"

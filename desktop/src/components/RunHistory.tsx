@@ -11,6 +11,9 @@ const labels: Record<string,string> = {model:"Model",tool:"Tool",command:"Comman
 const statuses: Record<string,string> = {completed:"เสร็จแล้ว",failed:"ไม่ผ่าน",stopped:"หยุดแล้ว",running:"ยังไม่มีผลสรุป",passed:"ผ่าน",escalated:"ส่งต่อ",cached:"ใช้ผลเดิม",ok:"สำเร็จ"};
 
 function RunBody({run}:{run:Run}) {
+  const [issuesOnly,setIssuesOnly]=useState(false);
+  const issues = run.events.filter(e => e.kind==="error" || ["failed","escalated","error"].includes(e.status)
+    || (typeof e.extra==="object" && (e.extra?.failed ?? 0)>0));
   const [rating,setRating]=useState(Number(run.rating));
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState(false);
@@ -23,7 +26,10 @@ function RunBody({run}:{run:Run}) {
   }
   return <div className="run-body">
     <small>Task {run.task.slice(0,8)} · Run {run.id}</small>
-    {run.events.map((e,i)=>{
+    {issues.length>0 && <button type="button" aria-pressed={issuesOnly} onClick={()=>setIssuesOnly(!issuesOnly)}>
+      {issuesOnly ? "แสดงทั้งหมด" : "ดูเฉพาะปัญหา ("+issues.length+")"}
+    </button>}
+    {(issuesOnly && issues.length ? issues : run.events).map((e,i)=>{
       const meta = typeof e.extra==="object" ? e.extra : null;
       return <div className="run-line" key={i}>
         <span>{labels[e.kind] ?? e.kind}</span>

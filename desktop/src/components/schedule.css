@@ -1,0 +1,11 @@
+.vyn-schedule{margin:auto;width:min(470px,90vw);max-height:85vh;overflow:auto;background:var(--surface-1);color:var(--fg);padding:22px;border:1px solid var(--line-2);border-radius:18px;font-size:14px}
+.vyn-schedule::backdrop{background:#0007}
+.vyn-schedule header,.vyn-schedule label{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.vyn-schedule p{color:var(--fg-2);margin:10px 0;line-height:1.6;overflow-wrap:anywhere}
+.vyn-schedule form{display:grid;gap:12px;margin-top:16px}
+.vyn-schedule :is(input,textarea,select,button){padding:8px 12px;background:var(--surface-3);border:1px solid var(--line-2);color:inherit;border-radius:8px;font:inherit}
+.vyn-schedule textarea{width:100%;min-height:74px;resize:vertical}
+.vyn-schedule button{cursor:pointer;color:var(--accent)}
+.vyn-schedule button:disabled{opacity:.5;cursor:default}
+.vyn-schedule article{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.vyn-schedule article button{margin-left:12px}

@@ -104,19 +104,17 @@ pub fn run_machine_check(root: &Path, checks: &[AcceptCheck]) -> (Vec<String>, V
     for c in checks {
         let (label, ok) = match c {
             AcceptCheck::FileExists { path } => {
-                let abs = root.join(path);
-                (format!("file:{path} exists"), abs.is_file())
+                let ok = super::exec::safe_project_path(path, root).is_ok_and(|p| p.is_file());
+                (format!("file:{path} exists"), ok)
             }
             AcceptCheck::FileContains { path, text } => {
-                let abs = root.join(path);
-                let ok = std::fs::read_to_string(&abs)
+                let ok = checked_text(root, path)
                     .map(|s| s.contains(text.as_str()))
                     .unwrap_or(false);
                 (format!("file:{path} contains:{text}"), ok)
             }
             AcceptCheck::FileNotContains { path, text } => {
-                let abs = root.join(path);
-                let ok = std::fs::read_to_string(&abs)
+                let ok = checked_text(root, path)
                     .map(|s| !s.contains(text.as_str()))
                     .unwrap_or(false);
                 (format!("file:{path} not-contains:{text}"), ok)
@@ -129,6 +127,23 @@ pub fn run_machine_check(root: &Path, checks: &[AcceptCheck]) -> (Vec<String>, V
         }
     }
     (passed, failed)
+}
+
+fn checked_text(root: &Path, path: &str) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(super::exec::safe_project_path(path, root).ok()?).ok()?;
+    if !file.metadata().ok()?.is_file() { return None; }
+    let mut text = String::new();
+    file.take(4_194_305).read_to_string(&mut text).ok()?;
+    (text.len() <= 4_194_304).then_some(text)
+}
+
+#[test]
+fn acceptance_cannot_read_parent_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let checks = [AcceptCheck::FileExists { path: "../Cargo.toml".into() },
+        AcceptCheck::FileNotContains { path: "../Cargo.toml".into(), text: "unlikely-marker".into() }];
+    assert_eq!(run_machine_check(&root, &checks).1.len(), 2);
 }
 
 // ---------------------------------------------------------------------

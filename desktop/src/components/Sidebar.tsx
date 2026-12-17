@@ -15,7 +15,7 @@ function readCollapsedProjects(): Set<string> {
   }
 }
 
-export default function Sidebar({ state }: { state: StoreState }) {
+export default function Sidebar({ state, schedule }: { state: StoreState; schedule?: React.ReactNode }) {
   const [filter, setFilter] = useState("");
   const groupIdPrefix = useId();
   const [collapsed, setCollapsed] = useState(readCollapsedProjects);
@@ -117,6 +117,7 @@ export default function Sidebar({ state }: { state: StoreState }) {
         </section>}
       </div>
 
+      {schedule}
       <button className="sidebar-settings" aria-current={state.dialog==="settings"?"page":undefined} onClick={()=>store.openDialog("settings")}>
         <Icon name="sliders" size={17}/> Settings
         <span className="sidebar-version">{"v" + version}</span>
