@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useState } from "react";
 import { store, type StoreState } from "../store";
 import Icon from "./icons";
@@ -61,9 +62,9 @@ export default function AccountDialog({ state }: { state: StoreState }) {
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>
-            <Icon name="user" size={15} /> โปรไฟล์ผู้ใช้
+            <Icon name="user" size={15} /> {labelUI(0)}
           </h3>
-          <button className="icon-btn" onClick={() => store.closeDialog()} aria-label="ปิด">
+          <button className="icon-btn" onClick={() => store.closeDialog()} aria-label={labelUI(1)}>
             <Icon name="close" size={14} />
           </button>
         </div>
@@ -72,22 +73,21 @@ export default function AccountDialog({ state }: { state: StoreState }) {
           {!state.profile && (
             <section>
               <div className="muted">
-                โหมด local — ยังไม่ได้เข้าสู่ระบบ (ส่วนโปรไฟล์/รหัสผ่านจึงยังใช้ไม่ได้)
-                ส่วน API key ด้านล่างใช้ได้ตามปกติ
+                {labelUI(2)}
               </div>
             </section>
           )}
 
           {state.profile && (
             <section>
-              <h4>โปรไฟล์</h4>
-              <label>ชื่อ</label>
+              <h4>{labelUI(3)}</h4>
+              <label>{labelUI(4)}</label>
               <input
                 className="ctl"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
-              <label>อีเมล</label>
+              <label>{labelUI(5)}</label>
               <input
                 className="ctl"
                 value={email}
@@ -98,22 +98,22 @@ export default function AccountDialog({ state }: { state: StoreState }) {
                 disabled={busy}
                 onClick={() => void saveProfile()}
               >
-                บันทึกโปรไฟล์
+                {labelUI(6)}
               </button>
             </section>
           )}
 
           {state.profile && (
             <section>
-              <h4>เปลี่ยนรหัสผ่าน</h4>
-              <label>รหัสผ่านเดิม</label>
+              <h4>{labelUI(7)}</h4>
+              <label>{labelUI(8)}</label>
               <input
                 className="ctl"
                 type="password"
                 value={oldPw}
                 onChange={(e) => setOldPw(e.target.value)}
               />
-              <label>รหัสผ่านใหม่</label>
+              <label>{labelUI(9)}</label>
               <input
                 className="ctl"
                 type="password"
@@ -125,24 +125,24 @@ export default function AccountDialog({ state }: { state: StoreState }) {
                 disabled={busy}
                 onClick={() => void savePassword()}
               >
-                เปลี่ยนรหัสผ่าน
+                {labelUI(7)}
               </button>
             </section>
           )}
 
           <section>
-            <h4>API key (OpenRouter)</h4>
+            <h4>{labelUI(10)}</h4>
             <div className="muted">{keyStatus}</div>
             <div className="muted">{keyTarget}</div>
             <input
               className="ctl"
               type="password"
-              placeholder="sk-or-v1-…"
+              placeholder={labelUI(11)}
               value={key}
               onChange={(e) => setKey(e.target.value)}
             />
             <button className="primary small" disabled={busy} onClick={() => void saveKey()}>
-              บันทึก key
+              {labelUI(12)}
             </button>
           </section>
 
@@ -151,11 +151,11 @@ export default function AccountDialog({ state }: { state: StoreState }) {
 
         <div className="modal-foot">
           <button className="ghost danger" onClick={() => void store.logout()}>
-            ออกจากระบบ
+            {labelUI(13)}
           </button>
           <span className="spacer" />
           <button className="ghost" onClick={() => store.closeDialog()}>
-            ปิด
+            {labelUI(1)}
           </button>
         </div>
       </div>

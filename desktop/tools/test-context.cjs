@@ -74,9 +74,9 @@ const answer=()=>store.handleEvent({type:"answer",data:"ok",runId:calls.at(-1).r
   answer();
   const first=snapshot().currentSessionId;
   const navigation=render(snapshot());
-  assert.match(navigation,/<h2 id="projects-label">Projects<\/h2>/);
-  assert.match(navigation,/<h2 id="recents-label">Recents<\/h2>/);
-  assert.match(navigation,/New Project/);
+  assert.match(navigation,/<h2 id="projects-label">โปรเจกต์<\/h2>/);
+  assert.match(navigation,/<h2 id="recents-label">ล่าสุด<\/h2>/);
+  assert.match(navigation,/สร้างโปรเจกต์/);
   assert.doesNotMatch(navigation,/group-all|พับทั้งหมด|ขยายทั้งหมด/);
   const recent=navigation.split('id="recents-label"')[1].split('</section>')[0];
   assert.match(recent,/general/);

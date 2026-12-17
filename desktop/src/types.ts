@@ -178,6 +178,7 @@ export type ViewMode = "chat" | "project";
 export type DialogKind = "settings" | "workspace" | "create" | "newProject" | "resumeOpen" | "resumeCreate" | "account" | null;
 
 export interface Settings {
+  routes?:Partial<Record<"planning"|"coding"|"research"|"general",string>>;
   motion: "off" | "subtle" | "dynamic";
   temp: number | null;
   mode: "research" | "code";
@@ -192,6 +193,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  routes:{},
   motion: "subtle",
   temp: null,
   mode: "research",

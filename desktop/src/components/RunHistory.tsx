@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -25,7 +26,7 @@ function RunBody({run}:{run:Run}) {
     finally { setBusy(false); }
   }
   return <div className="run-body">
-    <small>Task {run.task.slice(0,8)} · Run {run.id}</small>
+    <small>{labelUI(149)} {run.task.slice(0,8)} {labelUI(150)} {run.id}</small>
     {issues.length>0 && <button type="button" aria-pressed={issuesOnly} onClick={()=>setIssuesOnly(!issuesOnly)}>
       {issuesOnly ? "แสดงทั้งหมด" : "ดูเฉพาะปัญหา ("+issues.length+")"}
     </button>}
@@ -42,9 +43,9 @@ function RunBody({run}:{run:Run}) {
       </div>;
     })}
     {run.status!=="running" && <div className="run-vote">
-      <span>ผลลัพธ์นี้ช่วยได้ไหม</span>
+      <span>{labelUI(151)}</span>
       {[1,-1].map(v=><button className="mini" key={v} disabled={busy} aria-pressed={rating===v} onClick={()=>void vote(v)}>{v===1?"ช่วยได้":"ยังไม่ตรง"}</button>)}
-      {error ? <small role="alert">บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง</small> : rating!==0 && <small role="status">บันทึกในเครื่องแล้ว</small>}
+      {error ? <small role="alert">{labelUI(152)}</small> : rating!==0 && <small role="status">{labelUI(153)}</small>}
     </div>}
   </div>;
 }
@@ -62,7 +63,7 @@ export default function RunHistory({id}:{id?:string}) {
     return ()=>{active=false;window.removeEventListener("vyn-history-changed",refresh)};
   },[id]);
   return <div className="run-history">
-    {error ? <span role="alert">อ่านประวัติการทำงานไม่ได้</span> : !rows ? "กำลังโหลด…" : !rows.length ? "ยังไม่มีประวัติการทำงาน" :
+    {error ? <span role="alert">{labelUI(154)}</span> : !rows ? "กำลังโหลด…" : !rows.length ? "ยังไม่มีประวัติการทำงาน" :
       rows.map(r=><details key={r.id} open={id ? true : undefined}>
         <summary><time>{new Date(Number(r.started)).toLocaleString("th-TH",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"})}</time>
         {" · "+statuses[r.status]}{r.status!=="running" && " · "+duration(Number(r.duration))}

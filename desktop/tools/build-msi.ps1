@@ -6,9 +6,9 @@ $program = Get-Item -LiteralPath $Exe
 if ($program.VersionInfo.ProductName -ne "Vyn Agent") { throw "Expected a Vyn Agent release" }
 # MSI identity is stable for this release so the same package can repair it.
 # For a later release, bump the installer version and assign a new ProductCode.
-$version = "1.0.0"
+$version = "2.0.0"
 if ($program.VersionInfo.FileVersion -ne $version) { throw "Build the matching application before packaging" }
-$code = "{07877E32-A1A0-4B3D-9259-77138474EE07}"
+$code = "{A9FE34D5-4AB4-45D7-AE66-25C77B95C0EE}"
 $out = (New-Item -ItemType Directory -Force $OutDir).FullName
 $dest = Join-Path $out "Vyn-Agent-$version-Setup-x64.msi"
 if (Test-Path -LiteralPath $dest) {

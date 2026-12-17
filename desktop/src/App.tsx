@@ -17,6 +17,12 @@ const SPLIT_MAX = 76;
 
 export default function App() {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [,redraw]=useState(0);
+  useEffect(()=>{
+    const refresh=()=>redraw(x=>x+1);
+    window.addEventListener("vyn-language",refresh);
+    return ()=>window.removeEventListener("vyn-language",refresh);
+  },[]);
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string,string>>({});

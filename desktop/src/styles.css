@@ -2675,3 +2675,10 @@ textarea.editor {
 .msg-answer details:has(.artifact-preview), .msg-answer details:has(>summary) { margin-block: 8px; }
 .msg-answer details > summary { cursor: pointer; font-size: 13px; }
 .msg-answer .artifact-preview { max-height: 45vh; border: 1px solid #8885; border-radius: 10px; }
+
+.language-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.language-row input{flex:1;min-width:145px}
+.settings-content :is(.language-row,.runtime-options) :is(input,select,button){background:var(--surface-2);border:1px solid var(--line-2);color:var(--fg);padding:8px 12px;border-radius:8px;font:inherit}
+.settings-content .runtime-options button{margin-right:8px}
+.settings-content .runtime-options button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.language-row button:disabled{opacity:.55}

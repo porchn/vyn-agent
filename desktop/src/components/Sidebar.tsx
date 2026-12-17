@@ -1,3 +1,5 @@
+import {uiLabel as labelUI} from "../language";
+import {tr} from "../language";
 import { version } from "../../src-tauri/tauri.conf.json";
 import { useEffect, useId, useMemo, useState } from "react";
 import { formatContextCount, store, type StoreState } from "../store";
@@ -88,44 +90,44 @@ export default function Sidebar({ state, schedule }: { state: StoreState; schedu
     <aside className="sidebar">
       <div className="sidebar-head">
         <div className="brand"><img src="/agent.svg" alt="" width="32" height="32" />
-          <b>Vyn Agent</b>
+          <b>{labelUI(38)}</b>
         </div>
       </div>
       <button className="new-chat" onClick={() => { setFilter(""); store.newChat(); }}>
-        <Icon name="plus" size={18} strokeWidth={2}/> แชทใหม่
+        <Icon name="plus" size={18} strokeWidth={2}/> {tr(0)}
       </button>
       <div className="sidebar-search">
         <Icon name="search" size={16}/>
-        <input type="search" aria-label="ค้นหาแชท" placeholder="ค้นหาแชท"
+        <input type="search" aria-label={tr(1)} placeholder={tr(1)}
           value={filter} onChange={(e) => setFilter(e.target.value)} />
       </div>
       <div className="session-list">
-        {!groups.length && <div className="empty">ไม่พบแชตที่ค้นหา</div>}
+        {!groups.length && <div className="empty">{labelUI(168)}</div>}
         {(!q || projects.length>0) && <section aria-labelledby="projects-label">
           <div className="sessions-heading">
-            <h2 id="projects-label">Projects</h2>
-            <button className="add-project" title="สร้างโปรเจกต์" onClick={()=>{setFilter("");store.openDialog("newProject")}}>
-              <Icon name="plus" size={14}/>New Project
+            <h2 id="projects-label">{tr(2)}</h2>
+            <button className="add-project" title={labelUI(169)} onClick={()=>{setFilter("");store.openDialog("newProject")}}>
+              <Icon name="plus" size={14}/>{tr(3)}
             </button>
           </div>
-          {!projects.length && <div className="project-empty">ยังไม่มีโปรเจกต์</div>}
+          {!projects.length && <div className="project-empty">{labelUI(170)}</div>}
           {projects.map((g,index)=>renderGroup(g,index))}
         </section>}
         {recent && <section aria-labelledby="recents-label">
-          <div className="sessions-heading"><h2 id="recents-label">Recents</h2></div>
+          <div className="sessions-heading"><h2 id="recents-label">{tr(4)}</h2></div>
           {renderGroup(recent,projects.length)}
         </section>}
       </div>
 
       {schedule}
       <button className="sidebar-settings" aria-current={state.dialog==="settings"?"page":undefined} onClick={()=>store.openDialog("settings")}>
-        <Icon name="sliders" size={17}/> Settings
+        <Icon name="sliders" size={17}/> {tr(5)}
         <span className="sidebar-version">{"v" + version}</span>
         <Icon name="chevron" size={13}/>
       </button>
-      <button className="account-link" onClick={() => store.openDialog("account")} title="บัญชีและ API key">
+      <button className="account-link" onClick={() => store.openDialog("account")} title={labelUI(171)}>
         <span className="profile-mark">{state.profile?.name?.trim().slice(0, 1).toUpperCase() || <Icon name="user" size={18}/>}</span>
-        <span>{state.profile?.name || "บัญชีของฉัน"}<small>จัดการบัญชีและ API key</small></span>
+        <span>{state.profile?.name || "บัญชีของฉัน"}<small>{labelUI(172)}</small></span>
         <Icon name="chevron" size={14} />
       </button>
     </aside>
@@ -160,7 +162,7 @@ export default function Sidebar({ state, schedule }: { state: StoreState; schedu
                 </button>
               </div>}
               <div id={chatsId} className={gDefault?"recent-chats":"project-chats"} hidden={!expanded}>
-                {gDefault && g.visible.length === 0 && g.hidden.length === 0 && <div className="project-empty">ยังไม่มีแชต</div>}
+                {gDefault && g.visible.length === 0 && g.hidden.length === 0 && <div className="project-empty">{labelUI(173)}</div>}
                 {g.visible.map((s) => (
                   <SessionRow
                     key={s.id}
@@ -184,7 +186,7 @@ export default function Sidebar({ state, schedule }: { state: StoreState; schedu
                       title={openHidden ? "ซ่อนรายการที่ซ่อนไว้" : "ดูแชทที่ซ่อนไว้"}
                     >
                       <Icon name={openHidden ? "chevronDown" : "chevron"} size={10} strokeWidth={2} />
-                      <span>ซ่อนไว้</span>
+                      <span>{labelUI(174)}</span>
                       <span className="gcount">{g.hidden.length}</span>
                     </button>
                     {openHidden &&
@@ -273,7 +275,7 @@ function SessionRow({
             <span className="title">{s.title}</span>
             <button type="button"
               className="icon"
-              title="ส่งออกเป็น Markdown" aria-label="ส่งออกแชท"
+              title={labelUI(175)} aria-label={labelUI(176)}
               onClick={(e) => {
                 e.stopPropagation();
                 store.exportSession(s.id);
@@ -294,7 +296,7 @@ function SessionRow({
             </button>
             <button type="button"
               className="icon"
-              title="ลบแชท" aria-label="ลบแชท" disabled={isRunning || isQueued}
+              title={labelUI(177)} aria-label={labelUI(177)} disabled={isRunning || isQueued}
               onClick={(e) => {
                 e.stopPropagation();
                 if (!confirm(`ลบแชท "${s.title}" ?`)) return;
@@ -309,12 +311,12 @@ function SessionRow({
       {(isRunning || isQueued) && <div className="sess-meta">
         {isRunning && (
           <span className="sess-status running">
-            <span className="pulse" /> กำลังทำงาน
+            <span className="pulse" /> {labelUI(89)}
           </span>
         )}
         {isQueued && (
           <span className="sess-status queued">
-            <Icon name="queue" size={10} /> รอคิว
+            <Icon name="queue" size={10} /> {labelUI(27)}
           </span>
         )}
       </div>}

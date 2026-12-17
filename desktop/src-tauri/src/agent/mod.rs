@@ -462,6 +462,8 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
     let live_specs = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
     // รอบ #15: จำนวนครั้งที่ gate บังคับให้ตรวจงานที่มอบหมด (กันวนไม่จบ)
     let mut gate_hits: u32 = 0;
+    let mut failed_rounds = 0u32;
+    let mut successful_path:Vec<String>=Vec::new();
     // รอบ #17: จำนวนครั้งที่บังคับให้ main ระบุแผนใหม่ (งาน escalate → ต้อง re-plan)
     let mut replan_hits: u32 = 0;
 
@@ -618,11 +620,18 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                     log(format!("◈ check {status}"));
                 }
             }
+            let mut sent = HashMap::new();
             for r in &results {
+                let content = if r.result.len()>256 && !r.result.starts_with("Error:") {
+                    match sent.insert(r.result.as_str(),r.id.as_str()) {
+                        Some(id)=>format!("Identical output to tool call {id} in this batch."),
+                        None=>exec::truncate(&r.result,8000),
+                    }
+                } else {exec::truncate(&r.result,8000)};
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": r.id,
-                    "content": exec::truncate(&r.result, 8000)
+                    "content": content
                 }));
             }
             // live-spec: tool ที่เพิ่งสร้างสำเร็จ → ใช้ได้ทันทีใน run เดียวกัน
@@ -637,6 +646,26 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
                 }
             }
 
+            if main_work {
+                let mut failures=Vec::new();
+                for result in &results {
+                    if let Some(call)=msg.tool_calls.iter().find(|tc|tc.id==result.id) {
+                        let name=&call.function.name;
+                        if result.result.starts_with("Error:") || (result.result.starts_with("### SANDBOX RUN") && result.result.lines().nth(1)!=Some("exit 0")) {
+                            failures.push(name.clone());
+                        } else if successful_path.last()!=Some(name) && successful_path.len()<12 && tools::built_in_names().contains(name) {
+                            successful_path.push(name.clone());
+                        }
+                    }
+                }
+                failed_rounds=if failures.is_empty(){0}else{failed_rounds+1};
+                if failed_rounds==1 || failed_rounds==2 {
+                    let next=if failed_rounds==1 {"Inspect the failure and revise only the blocked step."}else{"Switch approach or report the exact blocker. Do not repeat a failing action."};
+                    let guidance=format!("{} failed. {next} Preserve completed work. Never bypass denial or permissions.",failures.join(", "));
+                    log(format!("Replan: {guidance}"));
+                    messages.push(json!({"role":"user","content":guidance}));
+                }
+            }
             if tools.len() != old_count {
                 specs_tok = est_tok(&serde_json::to_string(&tools).unwrap_or_default());
             }
@@ -770,6 +799,13 @@ pub async fn agent_loop(agent: &Agent, user_task: &str, opts: RunOptions) -> Res
             "answered-with-errors"
         });
 
+        if main_work && outcome==Some("ok") && successful_path.len()>=2 && opts.root.is_some() && !crate::config::evals_off() {
+            let keys: Vec<_>=evals::task_words(&playbook::scrub_secrets(user_task)).into_iter().take(6).collect();
+            if !keys.is_empty() && !evals::load_evals_for(&agent.store,&root).iter().any(|e|evals::jac(&keys,&e.keywords)>=0.8) {
+                let hint=format!("Prior tools (verify again): {}",successful_path.join(" -> "));
+                evals::add_eval_for(&agent.store,&root,&keys,&[hint]);
+            }
+        }
         finalize(
             agent,
             &opts,
@@ -913,6 +949,33 @@ pub fn preview_tool_result(s: &str, n: usize) -> String {
 // ---------------------------------------------------------------------
 // เรียก tool ทั้งชุด (ขนาน + dedupe cache)
 // ---------------------------------------------------------------------
+fn shared_read(name: &str) -> bool {
+    matches!(name, "file_read" | "file_list" | "file_grep" | "calculator" | "memory_recall" | "web_search" | "web_fetch")
+}
+
+fn batch_sources(calls: &[llm::ToolCall]) -> Vec<usize> {
+    let mut seen = HashMap::new();
+    let pure = calls.iter().all(|t| shared_read(&t.function.name));
+    calls.iter().enumerate().map(|(i, t)| {
+        if !pure { return i; }
+        let Ok(args) = serde_json::from_str::<Value>(&t.function.arguments) else { return i };
+        *seen.entry((&t.function.name, args.to_string())).or_insert(i)
+    }).collect()
+}
+
+#[test]
+fn duplicate_batch_reads_share_only_identical_inputs() {
+    let call = |name: &str, args: &str| llm::ToolCall { id: String::new(), kind:"function".into(),
+        function:llm::ToolCallFn{name:name.into(),arguments:args.into()} };
+    let mut batch=vec![call("file_read",r#"{"path":"x"}"#); 50];
+    batch.push(call("file_read",r#"{"path":"x","offset":5}"#));
+    let sources=batch_sources(&batch);
+    assert_eq!(sources.iter().enumerate().filter(|(i,s)| *i==**s).count(),2);
+    batch.push(call("file_write","{}"));
+    assert_eq!(batch_sources(&batch),(0..52).collect::<Vec<_>>());
+}
+
+#[derive(Clone)]
 struct ToolResult {
     id: String,
     result: String,
@@ -946,8 +1009,11 @@ async fn run_tool_calls(
     // รอบ #15: เก็บ id ของ checkpoint ที่สร้างใน run นี้ (หลักฐานว่าแก้ไฟล์อะไร)
     let ckpts = opts.checkpoints.clone();
 
+    let sources = batch_sources(tool_calls);
+    let pure = tool_calls.iter().all(|t| shared_read(&t.function.name));
     let mut futs = Vec::new();
-    for tc in tool_calls {
+    for (index, tc) in tool_calls.iter().enumerate() {
+        if sources[index] != index { continue; }
         let args: Value =
             serde_json::from_str(&tc.function.arguments).unwrap_or_else(|_| json!({}));
         let key = format!(
@@ -969,7 +1035,7 @@ async fn run_tool_calls(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let count_key = format!("{}::{}", tc.function.name, path_for_count);
+        let count_key = key.clone();
         let cnt = call_counts.entry(count_key).or_insert(0);
         *cnt += 1;
         let count = *cnt;
@@ -978,7 +1044,7 @@ async fn run_tool_calls(
         // รอบ #17: tool ที่เปลี่ยน state (file_edit/file_write/run_command/มอบงานย่อย) → ไม่ cache
         // และต้องล้าง cache เดิมทิ้ง (ไม่งั้น agent จะอ่านไฟล์เก่าแล้ววนแก้ผิดจนเตะ maxSteps)
         let read_only = tools::is_read_only_tool(&tc.function.name);
-        let cached = if read_only { cache.get(&key).cloned() } else { None };
+        let cached = if pure && read_only && (crate::commands::web_enabled() || !tc.function.name.starts_with("web_")) { cache.get(&key).cloned() } else { None };
         if cached.is_some() {
             emit(AgentEvent::Log(format!(
                 "  ↻ cached ({}) — reused to save cost",
@@ -997,7 +1063,7 @@ async fn run_tool_calls(
             },
             signal: opts.signal.clone(),
             store: agent.store.clone(),
-            config: agent.config.clone(),
+            config: Arc::new(RwLock::new(cfg.clone())),
             llm: agent.llm.clone(),
             on_run: opts.on_run.clone(),
             on_plan: opts.on_plan.clone(),
@@ -1134,7 +1200,17 @@ async fn run_tool_calls(
         });
     }
 
-    let results = futures_util::future::join_all(futs).await;
+    let mut unique = futures_util::future::join_all(futs).await.into_iter();
+    let mut results: Vec<Option<ToolResult>> = Vec::with_capacity(sources.len());
+    for (i, source) in sources.into_iter().enumerate() {
+        if i == source {
+            results.push(unique.next().flatten());
+        } else {
+            let mut copy = results[source].clone();
+            if let Some(r) = &mut copy { r.id = tool_calls[i].id.clone(); }
+            results.push(copy);
+        }
+    }
 
     let mut out = Vec::new();
     let mut dirty_cache = false; // รอบ #17: มี tool ที่เปลี่ยน state → ล้าง cache เดิมทิ้ง
@@ -1157,7 +1233,7 @@ async fn run_tool_calls(
             }
         }
         // รอบ #17: cache เฉพาะ tool ที่อ่านอย่างเดียว — tool ที่แก้ state ไม่ cache (และล้าง cache เดิม)
-        if tools::is_read_only_tool(&tc.function.name) {
+        if shared_read(&tc.function.name) && !r.result.starts_with("Error:") {
             cache.insert(key, r.result.clone());
         } else {
             dirty_cache = true;
@@ -1246,6 +1322,8 @@ async fn finalize(
 
     // circuit 3: eval (เฉพาะงานสำเร็จ + ≥3 steps + ใช้ tool)
     if !crate::config::evals_off() && outcome == "ok" && steps >= 3 && !tools_used.is_empty() {
+        let keys: Vec<_>=evals::task_words(&playbook::scrub_secrets(user_task)).into_iter().take(6).collect();
+        if evals::load_evals_for(&agent.store,&root).iter().any(|e|evals::jac(&keys,&e.keywords)>=0.8) { return; }
         if let Some((keywords, check)) = eval_on_run(agent, cfg, user_task, opts).await {
             let (bumped, entry) = evals::add_eval_for(&agent.store, &root, &keywords, &check);
             emit(AgentEvent::Log(format!(
@@ -1786,6 +1864,31 @@ mod tests {
         trim_tool_results(&mut messages, true, 200);
         assert_eq!(messages[2]["content"].as_str().unwrap().chars().count(), 120);
         assert_eq!(messages[4..], last);
+    }
+
+    #[tokio::test]
+    async fn repeated_read_dispatch_preserves_ids_and_recovers_after_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("state"));
+        let cfg = Config { base_url: "disabled".into(), data_dir: store.dir.clone(), ..Default::default() };
+        let agent = Agent::new(Arc::new(RwLock::new(cfg.clone())), store);
+        let opts=RunOptions {root:Some(dir.path().to_path_buf()),..Default::default()};
+        let calls:Vec<_>=(0..50).map(|i|llm::ToolCall{id:i.to_string(),kind:"function".into(),
+            function:llm::ToolCallFn{name:"file_read".into(),arguments:r#"{"path":"sample.txt"}"#.into()}}).collect();
+        let mut cache=HashMap::new();
+        for pass in 0..2 {
+            if pass==1 {std::fs::write(dir.path().join("sample.txt"),"sample-ok").unwrap();}
+            let mut counts=HashMap::new();
+            let output=run_tool_calls(&agent,&cfg,&opts,&calls,&mut cache,&mut counts,&mut Vec::new(),&mut HashMap::new(),
+                &Arc::new(parking_lot::Mutex::new(vec![])),&opts.emit,"batch").await;
+            assert_eq!(counts.values().sum::<u32>(),1);
+            assert_eq!(output.len(),50);
+            for (i,r) in output.iter().enumerate(){
+                assert_eq!(r.id,i.to_string());
+                if pass==0 {assert!(r.result.starts_with("Error:"));} else {assert!(r.result.contains("sample-ok"));}
+            }
+            assert_eq!(cache.len(),pass);
+        }
     }
 
     #[tokio::test]

@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useEffect, useRef, useState } from "react";
 import { store, type StoreState } from "../store";
 import Icon from "./icons";
@@ -52,7 +53,7 @@ export default function ModelPicker({ state }: { state: StoreState }) {
         title={current ? `โมเดล: ${current.name}` : "โมเดลเริ่มต้น"}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label="เลือกโมเดล AI"
+        aria-label={labelUI(111)}
       >
         <Icon name="chip" size={13} />
         <span className="model-label">{label}</span>
@@ -60,14 +61,14 @@ export default function ModelPicker({ state }: { state: StoreState }) {
       </button>
 
       {open && (
-        <div className="model-menu" role="listbox" aria-label="รายชื่อโมเดล">
+        <div className="model-menu" role="listbox" aria-label={labelUI(112)}>
           <button
             className={"model-item" + (!state.settings.model ? " sel" : "")}
             role="option"
             aria-selected={!state.settings.model}
             onClick={() => pick("")}
           >
-            <span className="model-item-name">โมเดลเริ่มต้น</span>
+            <span className="model-item-name">{labelUI(113)}</span>
             {!state.settings.model && <Icon name="check" size={13} />}
           </button>
 
@@ -81,7 +82,7 @@ export default function ModelPicker({ state }: { state: StoreState }) {
               title={m.name}
             >
               <span className="model-item-name">{cleanName(m.name)}</span>
-              {m.free && <span className="model-free">free</span>}
+              {m.free && <span className="model-free">{labelUI(114)}</span>}
               {m.id === state.settings.model && <Icon name="check" size={13} />}
             </button>
           ))}

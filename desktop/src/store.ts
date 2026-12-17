@@ -1,3 +1,5 @@
+import {routeModel} from "./lib/routing";
+import {parseLanguage,changeLanguage} from "./language";
 /**
  * Store กลางของ UI — ไม่มี import จาก React (ถ้าเปลี่ยน stack ก็ย้ายไปใช้ต่อได้)
  * ใช้ useSyncExternalStore ต่อได้เลย
@@ -1112,6 +1114,12 @@ class Store {
   async send(task: string) {
     const trimmed = task.trim();
     if (!trimmed || isAgentBusy(this.state)) return;
+    const target=parseLanguage(trimmed);
+    if(target){
+      try { await changeLanguage(target,this.state.settings.model,this.state.sid); }
+      catch(e){window.alert(String(e));}
+      return;
+    }
 
     const sessionId = this.state.currentSessionId;
     this.beginTurn(sessionId);
@@ -1181,7 +1189,7 @@ class Store {
     try {
       const request = api.ask({
         task,
-        model: this.state.settings.model || undefined,
+        model: routeModel(task,this.state.settings,this.state.models,!!this.currentWorkspace()) || undefined,
         temp: this.state.settings.temp,
         history,
         mode: this.state.settings.mode,

@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { AnswerPreviews } from "./Preview";
 import RunHistory from "./RunHistory";
 import { useEffect, useRef, useState } from "react";
@@ -30,14 +31,14 @@ function summaryParts(entry: ActivityEntry | null): React.ReactNode[] {
   if (c.perTool?.custom) {
     parts.push(
       <span className="status-part" key="custom">
-        <Icon name="tool" size={11} /> {c.perTool.custom} custom
+        <Icon name="tool" size={11} /> {c.perTool.custom} {labelUI(26)}
       </span>
     );
   }
   if (c.queued) {
     parts.push(
       <span className="status-part" key="queued">
-        <Icon name="queue" size={11} /> รอคิว
+        <Icon name="queue" size={11} /> {labelUI(27)}
       </span>
     );
   }
@@ -51,7 +52,7 @@ function summaryParts(entry: ActivityEntry | null): React.ReactNode[] {
   if (c.errors) {
     parts.push(
       <span className="status-part warn" key="err">
-        <Icon name="alert" size={11} /> {c.errors} errors
+        <Icon name="alert" size={11} /> {c.errors} {labelUI(15)}
       </span>
     );
   }
@@ -67,7 +68,7 @@ function RunningTimer({ since }: { since: number }) {
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, [since]);
-  return <span className="mono-dim">{sec}s</span>;
+  return <span className="mono-dim">{sec}{labelUI(28)}</span>;
 }
 
 const taskLabels: Record<string, string> = {
@@ -123,17 +124,17 @@ function StatusLine({
   return (<>
     {activity && c && (tasks.length > 0 || c.goal || c.check || activity.runs.length > 0) &&
       <div className="work-note">
-        {c.goal && <div><b>เป้าหมาย</b> {c.goal}</div>}
-        {c.reviewed && <div>ขอให้ตรวจซ้ำหลังแก้ไฟล์</div>}
+        {c.goal && <div><b>{labelUI(29)}</b> {c.goal}</div>}
+        {c.reviewed && <div>{labelUI(30)}</div>}
         {c.check && <div className={c.check.startsWith("ยัง") ? "gap" : ""}>{c.check}</div>}
         {tasks.length > 0 && <details className="task-history">
-          <summary>Subagent · {tasks.length} งาน · ผ่าน {passed}</summary>
+          <summary>{labelUI(31)} {tasks.length} {labelUI(32)} {passed}</summary>
           {tasks.map(t => <div key={t.id}><b>{t.id}</b> · {t.path}
-            {!running && !t.complete && <span className="gap"> → จบรอบโดยไม่มีผลยืนยัน</span>}
+            {!running && !t.complete && <span className="gap"> {labelUI(33)}</span>}
           </div>)}
         </details>}
         {activity.runs.length > 0 && <details>
-          <summary>หลักฐานการรัน · {activity.runs.length} คำสั่ง</summary>
+          <summary>{labelUI(34)} {activity.runs.length} {labelUI(35)}</summary>
           {activity.runs.map((r, i) => <pre key={i} className={r.code ? "gap" : ""}>
             {r.cmd + "\nexit " + r.code + " · " + r.ms + " ms\n" + r.text}
           </pre>)}
@@ -170,11 +171,11 @@ function PlanCard({
       </ol>
       <div className="row">
         <span className="badge">
-          {done}/{entry.plan.steps.length} เสร็จแล้ว
+          {done}/{entry.plan.steps.length} {labelUI(36)}
         </span>
         {state.plan && (
           <button className="primary" disabled={isAgentBusy(state)} onClick={() => void store.approvePlan()}>
-            <Icon name="check" size={13} /> อนุมัติแผนแล้วเริ่มทำ
+            <Icon name="check" size={13} /> {labelUI(37)}
           </button>
         )}
       </div>
@@ -215,7 +216,7 @@ function AnswerBubble({
     <div className="msg-answer">
       <div className="agent-head">
         <img src="/agent.svg" alt="" width={25} height={25} />
-        <span className="answer-name">Vyn Agent</span>
+        <span className="answer-name">{labelUI(38)}</span>
       </div>
 
       <Markdown text={text} />
@@ -226,7 +227,7 @@ function AnswerBubble({
 
       {/* ---- ปุ่มจัดการคำตอบ ---- */}
       <div className="answer-actions">
-        <button className="mini" onClick={copy} title="คัดลอกข้อความคำตอบ">
+        <button className="mini" onClick={copy} title={labelUI(39)}>
           <Icon name={copied ? "check" : "copy"} size={12} />
           {copied ? "คัดลอกแล้ว" : "คัดลอก"}
         </button>
@@ -234,17 +235,17 @@ function AnswerBubble({
           className="mini"
           onClick={() => userEntry && void store.resend(userEntry.id)}
           disabled={!userEntry || busy}
-          title="ถามคำถามเดิมอีกครั้ง"
+          title={labelUI(16)}
         >
-          <Icon name="refresh" size={12} /> ตอบใหม่
+          <Icon name="refresh" size={12} /> {labelUI(17)}
         </button>
         <button
           className={"mini" + (detailOpen ? " on" : "")}
           onClick={() => store.openDetails(detailOpen ? null : entryId)}
-          title="ดูรายละเอียดของรอบสนทนานี้ (tool, log, ผลรันคำสั่ง)"
+          title={labelUI(40)}
           aria-expanded={detailOpen}
         >
-          <Icon name="info" size={12} /> รายละเอียด
+          <Icon name="info" size={12} /> {labelUI(41)}
         </button>
       </div>
 

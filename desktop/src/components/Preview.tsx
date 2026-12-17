@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useState } from "react";
 import Markdown from "./Markdown";
 
@@ -35,8 +36,8 @@ export function sampleTable(text: string, separator: string) {
 }
 
 function Content({path,text}:{path:string; text:string}) {
-  if (text.length > 256000) return <p>ไฟล์ใหญ่เกินขนาดตัวอย่าง 256,000 ตัวอักษร</p>;
-  if (!text.trim()) return <p>ยังไม่มีเนื้อหา</p>;
+  if (text.length > 256000) return <p>{labelUI(115)}</p>;
+  if (!text.trim()) return <p>{labelUI(116)}</p>;
   if (/\.markdown$|\.md$/i.test(path)) return <Markdown text={text}/>;
   if (/\.json$/i.test(path)) {
     try {
@@ -51,27 +52,27 @@ function Content({path,text}:{path:string; text:string}) {
         return token === "," ? "," + indent() : token === ":" ? ": " : "";
       });
       return <pre>{formatted}</pre>;
-    } catch { return <p role="alert">JSON ไม่ถูกต้อง กรุณาตรวจต้นฉบับ</p>; }
+    } catch { return <p role="alert">{labelUI(117)}</p>; }
   }
   try {
     const { rows, limited } = sampleTable(text, /\.tsv$/i.test(path) ? "\t" : ",");
     return <>
-      {limited && <small>แสดงสูงสุด 101 แถวและ 32 คอลัมน์</small>}
+      {limited && <small>{labelUI(118)}</small>}
       <table><tbody>{rows.map((row,i) => <tr key={i}>
         {row.map((value,j) => <td key={j}>{value}</td>)}
       </tr>)}</tbody></table>
     </>;
-  } catch { return <p role="alert">อ่านตารางไม่ได้ โปรดตรวจเครื่องหมายคำพูด</p>; }
+  } catch { return <p role="alert">{labelUI(119)}</p>; }
 }
 
 export function Preview(props: {path:string; text:string}) {
-  return <section className="artifact-preview" tabIndex={0} aria-label="ตัวอย่างผลงาน"><Content {...props}/></section>;
+  return <section className="artifact-preview" tabIndex={0} aria-label={labelUI(120)}><Content {...props}/></section>;
 }
 
 function Fence({lang,text}:{lang:string;text:string}) {
   const [open,setOpen] = useState(false);
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>ดูตัวอย่าง {lang.toUpperCase()}</summary>
+    <summary>{labelUI(121)} {lang.toUpperCase()}</summary>
     {open && <Preview path={"answer."+lang} text={text}/>}
   </details>;
 }

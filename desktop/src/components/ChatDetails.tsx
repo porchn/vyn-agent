@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useState } from "react";
 import { isAgentBusy, store, TOOL_ICONS, TOOL_LABELS } from "../store";
 import Icon from "./icons";
@@ -56,7 +57,7 @@ export default function DetailPanel({
     <div className="answer-detail">
       <div className="detail-head">
         <Icon name="info" size={13} />
-        <span className="detail-title">รายละเอียดรอบนี้</span>
+        <span className="detail-title">{labelUI(14)}</span>
         {c?.usage || c?.tokens ? (
           <span className="detail-chip" title={TOKEN_USAGE_HINT}>
             <Icon name="chip" size={12} /> {formatUsage(c)}
@@ -64,7 +65,7 @@ export default function DetailPanel({
         ) : null}
         {c?.errors ? (
           <span className="detail-chip warn">
-            <Icon name="alert" size={12} /> {c.errors} errors
+            <Icon name="alert" size={12} /> {c.errors} {labelUI(15)}
           </span>
         ) : null}
         <span className="spacer" />
@@ -73,20 +74,20 @@ export default function DetailPanel({
             className="mini"
             disabled={isAgentBusy(store.getSnapshot())}
             onClick={() => void store.resend(question.id)}
-            title="ถามคำถามเดิมอีกครั้ง"
+            title={labelUI(16)}
           >
-            <Icon name="refresh" size={12} /> ตอบใหม่
+            <Icon name="refresh" size={12} /> {labelUI(17)}
           </button>
         ) : null}
-        <button className="mini" onClick={onClose} title="ปิดรายละเอียด">
-          <Icon name="chevronDown" size={12} /> ปิด
+        <button className="mini" onClick={onClose} title={labelUI(18)}>
+          <Icon name="chevronDown" size={12} /> {labelUI(1)}
         </button>
       </div>
 
       <div className="detail-body">
         {tools.length ? (
           <div className="detail-sec">
-            <div className="detail-label">เครื่องมือที่เรียก ({tools.length})</div>
+            <div className="detail-label">{labelUI(19)}{tools.length})</div>
             <div className="tool-timeline">
               {tools.map((t, i) => (
                 <div key={i}>
@@ -111,23 +112,23 @@ export default function DetailPanel({
           </div>
         ) : (
           <div className="detail-sec">
-            <div className="detail-label">เครื่องมือที่เรียก</div>
-            <div className="detail-empty">รอบนี้ไม่ได้เรียกเครื่องมือ</div>
+            <div className="detail-label">{labelUI(20)}</div>
+            <div className="detail-empty">{labelUI(21)}</div>
           </div>
         )}
 
         {runs.length > 0 && (
           <div className="detail-sec">
-            <div className="detail-label">ผลรันคำสั่ง ({runs.length})</div>
+            <div className="detail-label">{labelUI(22)}{runs.length})</div>
             <div className="run-dock">
               {runs.map((r, i) => (
                 <details className="run-card" key={i} open={i === 0}>
                   <summary>
                     <span className={r.code === 0 ? "run-ok" : "run-fail"}>
-                      <Icon name={r.code === 0 ? "check" : "close"} size={11} /> exit {r.code}
+                      <Icon name={r.code === 0 ? "check" : "close"} size={11} /> {labelUI(23)} {r.code}
                     </span>{" "}
                     · {r.cmd || "คำสั่ง"}{" "}
-                    <span className="pane-caption">({r.ms || 0} ms)</span>
+                    <span className="pane-caption">({r.ms || 0} {labelUI(24)}</span>
                   </summary>
                   <pre>{r.text || "(ไม่มีผลลัพธ์)"}</pre>
                 </details>
@@ -139,7 +140,7 @@ export default function DetailPanel({
         {logs.length > 0 && (
           <div className="detail-sec">
             <div className="detail-label">
-              log ดิบ ({logs.length})
+              {labelUI(25)}{logs.length})
               <button
                 className="mini"
                 onClick={() => setShowLog(!showLog)}

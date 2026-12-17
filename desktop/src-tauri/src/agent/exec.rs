@@ -247,6 +247,9 @@ pub async fn run_tool(name: &str, args: &Value, ctx: &ToolCtx) -> Result<String>
         return Err(AppError::msg("This tool is available to admins only"));
     }
 
+    if matches!(name, "web_fetch" | "web_search") && !crate::commands::web_enabled() {
+        return Err(AppError::msg("Web tools disabled in Settings"));
+    }
     match name {
         "web_fetch" => tool_web_fetch(args, ctx).await,
         "web_search" => tool_web_search(args, ctx).await,
@@ -312,6 +315,9 @@ async fn tool_web_fetch(args: &Value, ctx: &ToolCtx) -> Result<String> {
         return Ok(format!(
             "[{ct} — binary/content type not supported, try another source]"
         ));
+    }
+    if args["links"].as_bool()==Some(true) {
+        return Ok(json!({"untrusted_links": page_links(&res.final_url,&res.body)}).to_string());
     }
     let text = strip_html(&res.body);
     Ok(format!(
@@ -868,9 +874,14 @@ async fn tool_run_command(args: &Value, ctx: &ToolCtx) -> Result<String> {
         .unwrap_or(120_000.0)
         .clamp(2_000.0, 600_000.0) as u64;
 
+    let scratch = match args.get("scratch") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(||AppError::msg("scratch must be boolean"))?,
+    };
     let outcome = crate::agent::sandbox::run_in_sandbox(
         &ctx.root,
         &cmd,
+        scratch,
         Duration::from_millis(timeout_ms),
         &ctx.signal,
     )
@@ -909,6 +920,11 @@ async fn tool_run_command(args: &Value, ctx: &ToolCtx) -> Result<String> {
 
     if outcome.code != 0 { crate::observe::error("command_exit"); }
     crate::observe::event("command", "exit", if outcome.code == 0 { "ok" } else { "failed" }, outcome.ms, serde_json::json!(outcome.code));
+    // A disposable snippet cannot verify edits to files outside the container.
+    if scratch {
+        result.push_str("\nScratch only: project not mounted. No project verification.");
+        return Ok(result.trim().to_string());
+    }
     if let Some(sink) = &ctx.on_run {
         let mut text = out.clone();
         if !err.trim().is_empty() {
@@ -1484,4 +1500,19 @@ mod tests {
         let out = read_slice(&body, "a.txt", Some(0), Some(10)).expect("read");
         assert!(out.contains(&"ก".repeat(10)), "{out}");
     }
+}
+
+fn page_links(base:&str,html:&str)->Vec<String>{
+    let Ok(base)=url::Url::parse(base) else{return vec![]};
+    let pattern=regex::Regex::new(r#"(?i)<a\s+[^>]*?\bhref\s*=\s*["']([^"']{1,1024})["']"#).unwrap();
+    let mut seen=std::collections::HashSet::new();
+    pattern.captures_iter(html).filter_map(|c|base.join(&c[1].replace("&amp;","&")).ok())
+        .filter(|u|matches!(u.scheme(),"https"|"http")&&u.username().is_empty()&&u.password().is_none())
+        .map(|mut u|{u.set_fragment(None);u.to_string()})
+        .filter(|u|seen.insert(u.clone())).take(30).collect()
+}
+
+#[test]
+fn web_links_resolve_and_deduplicate(){
+    assert_eq!(page_links("https://example.org/home",r#"<a href="/docs">A</a><a href='/docs#x'>B</a><a href="javascript:void(0)">X</a>"#),vec!["https://example.org/docs"]);
 }

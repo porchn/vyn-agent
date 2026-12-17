@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import Icon from "./icons";
@@ -27,7 +28,7 @@ export default function Drawer({
     <aside className="drawer">
       <div className="drawer-head">
         <h3>{TITLES[panel] ?? panel}</h3>
-        <button className="ghost" onClick={onClose} aria-label="ปิด">
+        <button className="ghost" onClick={onClose} aria-label={labelUI(1)}>
           <Icon name="close" size={14} />
         </button>
       </div>
@@ -88,10 +89,10 @@ function CheckpointsPanel() {
   return (
     <>
       {msg && <div className="badge" style={{ marginBottom: 8 }}>{msg}</div>}
-      {openId && diff === null && <div className="empty">กำลังโหลด diff…</div>}
+      {openId && diff === null && <div className="empty">{labelUI(54)}</div>}
       {openId && diff && (
         <button className="ghost" onClick={() => (setOpenId(null), setDiff(null))}>
-          <Icon name="back" size={12} /> กลับไปรายการ
+          <Icon name="back" size={12} /> {labelUI(55)}
         </button>
       )}
       {openId &&
@@ -134,13 +135,13 @@ function CheckpointsPanel() {
           <div className="card" key={c.id}>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <span style={{ flex: 1 }}>
-                {c.kind === "run" ? "run" : "file"} · {c.fileCount} ไฟล์
+                {c.kind === "run" ? "run" : "file"} · {c.fileCount} {labelUI(56)}
               </span>
               <button className="ghost" onClick={() => void open(c.id)}>
-                ดู diff
+                {labelUI(57)}
               </button>
               <button className="ghost" onClick={() => void restore(c.id)}>
-                <Icon name="refresh" size={12} /> ย้อนกลับ
+                <Icon name="refresh" size={12} /> {labelUI(58)}
               </button>
             </div>
             <div className="meta">
@@ -150,7 +151,7 @@ function CheckpointsPanel() {
         ))}
       {!openId && list.length === 0 && (
         <div className="empty">
-          ยังไม่มี checkpoint — จะถูกสร้างอัตโนมัติก่อนแก้ไฟล์/รันคำสั่ง
+          {labelUI(59)}
         </div>
       )}
     </>
@@ -178,17 +179,17 @@ function PlaybookPanel({ ws }: { ws?: string | null }) {
 
   return (
     <>
-      <h4>กฎที่ agent เรียนรู้ ({rules.length})</h4>
+      <h4>{labelUI(60)}{rules.length})</h4>
       {rules.map((r) => (
         <div className="card" key={r.id}>
           <div>{r.rule}</div>
           <div className="meta">
-            [{r.tag}] ใช้ {r.usage_count} ครั้ง · {new Date(r.last_seen).toLocaleString("th-TH")}
+            [{r.tag}{labelUI(61)} {r.usage_count} {labelUI(62)} {new Date(r.last_seen).toLocaleString("th-TH")}
           </div>
         </div>
       ))}
 
-      <h4>run ล่าสุด ({events.length})</h4>
+      <h4>{labelUI(63)}{events.length})</h4>
       {events.map((ev, i) => {
         const e = ev as {
           run_id: string;
@@ -200,7 +201,7 @@ function PlaybookPanel({ ws }: { ws?: string | null }) {
           <div className="card" key={i}>
             <div>{e.task}</div>
             <div className="meta">
-              {e.outcome} · {e.tok} tok
+              {e.outcome} · {e.tok} {labelUI(64)}
             </div>
           </div>
         );
@@ -219,7 +220,7 @@ function SkillsPanel() {
   }, []);
 
   if (!tools.length)
-    return <div className="empty">ยังไม่มี custom tool — agent จะสร้างเองเมื่อเจองานที่ต้องใช้ซ้ำ</div>;
+    return <div className="empty">{labelUI(65)}</div>;
 
   return (
     <>
@@ -230,7 +231,7 @@ function SkillsPanel() {
           </div>
           <div style={{ color: "var(--text-dim)", fontSize: 12.5 }}>{t.description}</div>
           <div className="meta">
-            เรียก {t.calls} ครั้ง · ลงทะเบียน{" "}
+            {labelUI(66)} {t.calls} {labelUI(67)}{" "}
             {new Date(t.created_at).toLocaleString("th-TH")}
           </div>
         </div>
@@ -255,12 +256,12 @@ function EvalsPanel({ ws }: { ws?: string | null }) {
 
   return (
     <>
-      <h4>KPI</h4>
+      <h4>{labelUI(68)}</h4>
       <div className="card">
-        run สำเร็จ: <b>{runs.ok}</b> · token เฉลี่ย/run: <b>{runs.avgTok}</b>
+        {labelUI(69)} <b>{runs.ok}</b> {labelUI(70)} <b>{runs.avgTok}</b>
       </div>
 
-      <h4>checklist ({evals.length})</h4>
+      <h4>{labelUI(71)}{evals.length})</h4>
       {evals.map((e) => (
         <div className="card" key={e.id}>
           <ol style={{ margin: "0 0 6px", paddingLeft: 18 }}>
@@ -269,7 +270,7 @@ function EvalsPanel({ ws }: { ws?: string | null }) {
             ))}
           </ol>
           <div className="meta">
-            ชนิดงาน: {e.keywords.join(", ")} · ใช้ {e.usage_count} ครั้ง
+            {labelUI(72)} {e.keywords.join(", ")} {labelUI(73)} {e.usage_count} {labelUI(74)}
           </div>
         </div>
       ))}
@@ -305,13 +306,12 @@ function RulesPanel({ ws }: { ws?: string | null }) {
   return (
     <>
       <p style={{ color: "var(--text-dim)", fontSize: 12.5, marginTop: 0 }}>
-        กฎของโปรเจคนี้เท่านั้น — อ่านทุก run และฝังเข้า system prompt (สูงสุด
-        30,000 ตัวอักษร) โปรเจคอื่นจะไม่เห็นกฎชุดนี้
+        {labelUI(75)}
       </p>
       {project && (
         <div className="card" style={{ marginBottom: 9 }}>
           <div className="meta" style={{ marginBottom: 4 }}>
-            กฎของโปรเจคจริง (&lt;โฟลเดอร์&gt;/AGENTS.md) · อ่านอย่างเดียว
+            {labelUI(76)}
           </div>
           <div style={{ whiteSpace: "pre-wrap", fontSize: 12.5 }}>{project}</div>
         </div>
@@ -320,15 +320,15 @@ function RulesPanel({ ws }: { ws?: string | null }) {
         className="editor"
         value={content}
         onChange={(e) => setContent(e.target.value)}
-        placeholder="# กฎของฉัน&#10;- ตอบเป็นภาษาไทยเสมอ"
+        placeholder={labelUI(77)}
       />
       <div style={{ display: "flex", gap: 8, marginTop: 9 }}>
         <button className="primary" onClick={() => void save()}>
-          บันทึก
+          {labelUI(78)}
         </button>
         {saved && (
           <span className="badge">
-            <Icon name="check" size={12} /> บันทึกแล้ว
+            <Icon name="check" size={12} /> {labelUI(79)}
           </span>
         )}
       </div>

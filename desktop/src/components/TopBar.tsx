@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { useEffect, useState } from "react";
 import { store, type StoreState } from "../store";
 import * as api from "../api";
@@ -80,12 +81,12 @@ export default function TopBar({
         <span className="crumb-current">{current?.title || "แชทใหม่"}</span>
       </div>
       <div className="sys-group">
-        {ctxUsed > 0 && <span className="ctx-badge" title="บริบทที่ใช้โดยประมาณในรอบล่าสุด">
+        {ctxUsed > 0 && <span className="ctx-badge" title={labelUI(178)}>
           {ctxLimit > 0 && <span className={"ctx-bar" + ctxLevel}><i style={{ width: pct + "%" }} /></span>}
           {fmt(ctxUsed)}{ctxLimit ? " / " + fmt(ctxLimit) : ""}
         </span>}
         {ws && <><Popover label="เครื่องมือของ Agent" className="toolbox"
-          button={<><Icon name="blocks" size={17}/><span>เครื่องมือ</span><Icon name="chevronDown" size={12}/></>}>
+          button={<><Icon name="blocks" size={17}/><span>{labelUI(179)}</span><Icon name="chevronDown" size={12}/></>}>
           {panels.map(([panel, icon, label, count]) => (
             <button key={panel} data-close onClick={() => onOpenPanel(panel)}>
               <Icon name={icon} size={16}/>{label}{count !== null && <small>{count}</small>}
@@ -95,16 +96,16 @@ export default function TopBar({
         <button className={"proj-btn" + (projectOpen ? " on" : "")}
           onClick={() => store.toggleProject()}
           title={projectOpen ? "ปิดแผงโปรเจกต์" : "เปิดไฟล์และโค้ดข้างแชท"}
-          aria-label="แผงโปรเจกต์" aria-pressed={projectOpen}>
-          <Icon name="panelRight" size={16} /><span>โปรเจกต์</span>
+          aria-label={labelUI(180)} aria-pressed={projectOpen}>
+          <Icon name="panelRight" size={16} /><span>{labelUI(181)}</span>
         </button>
         </>}
         <button className="icon-btn" onClick={() => store.toggleTheme()}
-          title={state.theme === "dark" ? "ใช้ธีมสว่าง" : "ใช้ธีมมืด"} aria-label="สลับธีม">
+          title={state.theme === "dark" ? "ใช้ธีมสว่าง" : "ใช้ธีมมืด"} aria-label={labelUI(182)}>
           <Icon name={state.theme === "dark" ? "sun" : "moon"} size={18} />
         </button>
         {collapsed && <button className="icon-btn" onClick={() => store.openDialog("account")}
-          title="บัญชีและ API key" aria-label="บัญชี"><Icon name="user" size={17}/></button>}
+          title={labelUI(171)} aria-label={labelUI(183)}><Icon name="user" size={17}/></button>}
       </div>
     </header>
   );

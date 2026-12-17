@@ -253,8 +253,14 @@ impl<'a> Job<'a> {
                     "มอบงานย่อยได้ไม่เกิน {MAX_TASKS_PER_ROUND} ชิ้นต่อรอบ"
                 )));
             }
+            if !task.goal.is_empty() && list.iter().any(|d| d.is_open() && d.goal==task.goal &&
+                d.brief==task.brief && d.scope==task.scope && d.accept==task.accept) {
+                return Err(AppError::msg("Identical task already active; reuse its result"));
+            }
             let mut d = Delegated::new(&task.id, task.accept.clone(), task.scope.clone());
             d.status = VerifyStatus::Pending;
+            d.goal.clone_from(&task.goal);
+            d.brief.clone_from(&task.brief);
             list.push(d);
             false
         };
@@ -362,6 +368,14 @@ mod tests {
         assert_eq!(retry.task.accept, vec!["review", "file:a exists"]);
         drop(retry);
         assert!(Job::reserve(&opts, &job("t", &[])).unwrap().task.scope.is_empty());
+    }
+
+    #[test]
+    fn rejects_duplicate_active_goal() {
+        let opts = RunOptions::default();
+        let _first=Job::reserve(&opts,&json!({"id":"first","goal":"inspect A","brief":"inspect"})).unwrap();
+        assert!(Job::reserve(&opts,&json!({"id":"other","goal":"inspect A","brief":"inspect"})).is_err());
+        assert!(Job::reserve(&opts,&json!({"id":"third","goal":"inspect B","brief":"inspect"})).is_ok());
     }
 
     #[test]

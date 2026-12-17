@@ -85,7 +85,11 @@ static SECRET_FILE_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
 
 /// เลือก image ตามคำสั่ง แล้ว fallback ตามไฟล์ marker ของโปรเจกต์
 pub fn sandbox_image_for(root: &Path, command: &str) -> Result<String> {
-    if let Ok(configured) = std::env::var("AGENT_SANDBOX_IMAGE") {
+    choose_image(root, command, std::env::var("AGENT_SANDBOX_IMAGE").ok().as_deref())
+}
+
+fn choose_image(root:&Path,command:&str,configured:Option<&str>) -> Result<String> {
+    if let Some(configured) = configured {
         let c = configured.trim().to_string();
         if !c.is_empty() {
             if !IMAGE_NAME_RE.is_match(&c) {
@@ -206,6 +210,7 @@ pub struct SandboxOutcome {
 pub async fn run_in_sandbox(
     root: &Path,
     cmd: &str,
+    scratch: bool,
     timeout: Duration,
     signal: &Arc<AtomicBool>,
 ) -> Result<SandboxOutcome> {
@@ -220,17 +225,17 @@ pub async fn run_in_sandbox(
     }
 
     let image = sandbox_image_for(&real_root, cmd)?;
-    let network = std::env::var("AGENT_SANDBOX_NETWORK")
+    let network = if scratch { "none".to_string() } else { std::env::var("AGENT_SANDBOX_NETWORK")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "none".into());
+        .unwrap_or_else(|| "none".into()) };
     if network != "none" && network != "bridge" {
         return Err(AppError::msg(
             "AGENT_SANDBOX_NETWORK รองรับเฉพาะ none หรือ bridge",
         ));
     }
 
-    let secrets = collect_sandbox_secrets(&real_root)?;
+    let secrets = if scratch { Vec::new() } else { collect_sandbox_secrets(&real_root)? };
     if secrets.iter().any(|s| {
         let p = s.path.to_string_lossy();
         p.contains(',') || p.contains('\n')
@@ -258,7 +263,7 @@ pub async fn run_in_sandbox(
 
     let mut args: Vec<String> = vec![
         "run".into(),
-        "--pull=missing".into(),
+        if scratch { "--pull=never" } else { "--pull=missing" }.into(),
         "--rm".into(),
         "--name".into(),
         name.clone(),
@@ -272,8 +277,7 @@ pub async fn run_in_sandbox(
         "--cpus=2".into(),
         "--tmpfs".into(),
         "/tmp:rw,nosuid,nodev,size=1g".into(),
-        "--mount".into(),
-        format!("type=bind,source={root_str},target=/workspace"),
+
         "--env".into(),
         "HOME=/tmp".into(),
         "--env".into(),
@@ -293,11 +297,15 @@ pub async fn run_in_sandbox(
         "--env".into(),
         "MAVEN_CONFIG=/tmp/maven".into(),
         "--workdir".into(),
-        "/workspace".into(),
+        if scratch { "/tmp" } else { "/workspace" }.into(),
         "--user".into(),
         "1000:1000".into(),
     ];
 
+    if !scratch {
+        args.push("--mount".into());
+        args.push(format!("type=bind,source={root_str},target=/workspace"));
+    }
     if let Some(mask) = &mask_root {
         let empty_file = mask.join("empty-file");
         let empty_dir = mask.join("empty-dir");
@@ -463,33 +471,31 @@ mod tests {
     fn picks_image_from_command() {
         let root = std::env::temp_dir();
         assert_eq!(
-            sandbox_image_for(&root, "npm test").unwrap(),
+            choose_image(&root, "npm test", None).unwrap(),
             "node:24-bookworm-slim"
         );
         assert_eq!(
-            sandbox_image_for(&root, "cargo test").unwrap(),
+            choose_image(&root, "cargo test", None).unwrap(),
             "rust:1-slim"
         );
         assert_eq!(
-            sandbox_image_for(&root, "python3 -m pytest").unwrap(),
+            choose_image(&root, "python3 -m pytest", None).unwrap(),
             "python:3.13-slim"
         );
         assert_eq!(
-            sandbox_image_for(&root, "go test ./...").unwrap(),
+            choose_image(&root, "go test ./...", None).unwrap(),
             "golang:1.25-bookworm"
         );
         assert_eq!(
-            sandbox_image_for(&root, "mvn -q package").unwrap(),
+            choose_image(&root, "mvn -q package", None).unwrap(),
             "maven:3-eclipse-temurin-21"
         );
     }
 
     #[test]
     fn rejects_invalid_configured_image() {
-        std::env::set_var("AGENT_SANDBOX_IMAGE", "bad image!");
         let root = std::env::temp_dir();
-        assert!(sandbox_image_for(&root, "npm test").is_err());
-        std::env::remove_var("AGENT_SANDBOX_IMAGE");
+        assert!(choose_image(&root, "npm test", Some("bad image!")).is_err());
     }
 
     #[test]

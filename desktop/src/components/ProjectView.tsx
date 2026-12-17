@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import { canPreview, Preview } from "./Preview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RUNS_TAB, store, type StoreState } from "../store";
@@ -135,8 +136,8 @@ function TreeRow({
           {node.dir && (
             <button
               className="icon-btn mini"
-              title="สร้างโฟลเดอร์ย่อยในโฟลเดอร์นี้"
-              aria-label="สร้างโฟลเดอร์ย่อย"
+              title={labelUI(130)}
+              aria-label={labelUI(131)}
               onClick={(e) => {
                 e.stopPropagation();
                 onRowMode({ kind: "create", parent: node.path });
@@ -147,8 +148,8 @@ function TreeRow({
           )}
           <button
             className="icon-btn mini"
-            title="เปลี่ยนชื่อ"
-            aria-label="เปลี่ยนชื่อ"
+            title={labelUI(132)}
+            aria-label={labelUI(132)}
             onClick={(e) => {
               e.stopPropagation();
               onRowMode({ kind: "rename", path: node.path, name: node.name });
@@ -164,7 +165,7 @@ function TreeRow({
         <NameRow
           depth={depth}
           initial={rowMode.name}
-          placeholder="ชื่อใหม่"
+          placeholder={labelUI(133)}
           onCancel={() => onRowMode({ kind: "none" })}
           onSubmit={async (name) => {
             const res = await store.renameEntry(node.path, name);
@@ -178,7 +179,7 @@ function TreeRow({
         <NameRow
           depth={depth + 1}
           initial=""
-          placeholder="ชื่อโฟลเดอร์ย่อย"
+          placeholder={labelUI(134)}
           onCancel={() => onRowMode({ kind: "none" })}
           onSubmit={async (name) => {
             const res = await store.createFolder(name, node.path);
@@ -259,8 +260,8 @@ function NameRow({
       />
       <button
         className="icon-btn mini"
-        title="ยืนยัน"
-        aria-label="ยืนยัน"
+        title={labelUI(135)}
+        aria-label={labelUI(135)}
         disabled={busy}
         onClick={() => void submit()}
       >
@@ -268,8 +269,8 @@ function NameRow({
       </button>
       <button
         className="icon-btn mini"
-        title="ยกเลิก"
-        aria-label="ยกเลิก"
+        title={labelUI(108)}
+        aria-label={labelUI(108)}
         onClick={onCancel}
       >
         <Icon name="close" size={12} strokeWidth={2.2} />
@@ -383,16 +384,16 @@ export default function ProjectView({ state }: { state: StoreState }) {
           </span>
           <button
             className="icon-btn"
-            title="รีเฟรชโปรเจกต์"
-            aria-label="รีเฟรชโปรเจกต์"
+            title={labelUI(136)}
+            aria-label={labelUI(136)}
             onClick={() => void store.refreshProject()}
           >
             <Icon name="refresh" size={14} />
           </button>
           <button
             className="icon-btn"
-            title="สร้างโฟลเดอร์ใหม่ในโปรเจกต์นี้"
-            aria-label="สร้างโฟลเดอร์ใหม่ในโปรเจกต์นี้"
+            title={labelUI(137)}
+            aria-label={labelUI(137)}
             onClick={() => void doCreateRoot()}
           >
             <Icon name="folderPlus" size={14} />
@@ -415,7 +416,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
             <NameRow
               depth={0}
               initial=""
-              placeholder="ชื่อโฟลเดอร์ใหม่"
+              placeholder={labelUI(138)}
               onCancel={() => setRowMode({ kind: "none" })}
               onSubmit={async (name) => {
                 const res = await store.createFolder(name, "");
@@ -426,9 +427,9 @@ export default function ProjectView({ state }: { state: StoreState }) {
             />
           )}
           {treeErr && <div className="empty-note err">{treeErr}</div>}
-          {!ws && <div className="empty-note">ยังไม่ได้เลือกโปรเจกต์</div>}
+          {!ws && <div className="empty-note">{labelUI(139)}</div>}
           {ws && !state.tree.length && !state.treeLoading && (
-            <div className="empty-note">ไม่มีไฟล์ในโฟลเดอร์นี้</div>
+            <div className="empty-note">{labelUI(140)}</div>
           )}
           {state.treeError && <div className="empty-note err">{state.treeError}</div>}
           {state.tree.map((n) => (
@@ -464,7 +465,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
               >
                 <Icon name="file" size={13} />
                 {tab.content !== tab.original && (
-                  <span className="tab-dirty" title="ยังไม่บันทึก" />
+                  <span className="tab-dirty" title={labelUI(141)} />
                 )}
                 <span className="ws-tab-title">{tab.path.split(/[\\/]/).pop()}</span>
               </button>
@@ -491,17 +492,17 @@ export default function ProjectView({ state }: { state: StoreState }) {
                 <button
                   className="ws-tab-select"
                   onClick={() => store.openRunsTab(true)}
-                  title="ผลการรันคำสั่ง"
+                  title={labelUI(142)}
                 >
                   <span aria-hidden="true">
                     <Icon name="chevron" size={11} strokeWidth={2} />
                   </span>
-                  <span className="ws-tab-title">ผลรัน</span>
+                  <span className="ws-tab-title">{labelUI(143)}</span>
                 </button>
                 <button
                   className="ws-tab-close"
-                  title="ปิดแท็บผลรัน"
-                  aria-label="ปิดแท็บผลรัน"
+                  title={labelUI(144)}
+                  aria-label={labelUI(144)}
                   onClick={() => store.closeRunsTab()}
                 >
                   <Icon name="close" size={11} strokeWidth={2} />
@@ -511,9 +512,9 @@ export default function ProjectView({ state }: { state: StoreState }) {
               <button
                 className="ws-tab-add"
                 onClick={() => store.openRunsTab(true)}
-                title="เปิดแท็บผลการรัน"
+                title={labelUI(145)}
               >
-                <Icon name="plus" size={12} strokeWidth={2} /> ผลรัน
+                <Icon name="plus" size={12} strokeWidth={2} /> {labelUI(143)}
               </button>
             ))}
         </div>
@@ -527,10 +528,10 @@ export default function ProjectView({ state }: { state: StoreState }) {
                 <details className="run-card" key={i} open={i === 0}>
                   <summary>
                     <span className={run.code === 0 ? "run-ok" : "run-fail"}>
-                      <Icon name={run.code === 0 ? "check" : "close"} size={11} /> exit {run.code}
+                      <Icon name={run.code === 0 ? "check" : "close"} size={11} /> {labelUI(23)} {run.code}
                     </span>{" "}
                     · {run.cmd || "คำสั่ง"}{" "}
-                    <span className="pane-caption">({run.ms || 0} ms)</span>
+                    <span className="pane-caption">({run.ms || 0} {labelUI(24)}</span>
                   </summary>
                   <pre>{run.text || "(ไม่มีผลลัพธ์)"}</pre>
                 </details>
@@ -543,7 +544,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
                 <div style={{ marginBottom: 8, opacity: 0.5 }}>
                   <Icon name="file" size={28} />
                 </div>
-                <div>เลือกไฟล์จากแถบซ้ายเพื่อเปิดแก้ไข</div>
+                <div>{labelUI(146)}</div>
               </div>
             ) : (
               <>
@@ -569,7 +570,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
                     disabled={!dirty || saving}
                     onClick={() => void doSave()}
                   >
-                    บันทึก
+                    {labelUI(78)}
                   </button>
                 </div>
                 {previewPath === activeTab.path ? <Preview key={activeTab.path} path={activeTab.path} text={activeTab.content}/> : <>
@@ -580,7 +581,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
                   onCursor={updatePos}
                 />
                 <div className="editor-foot">
-                  บรรทัด {pos.line} · คอลัมน์ {pos.col}
+                  {labelUI(147)} {pos.line} {labelUI(148)} {pos.col}
                   {dirty ? " · ยังไม่บันทึก" : ""}
                 </div>
                 </>}
@@ -605,7 +606,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
               }}
             >
               <Icon name="folderPlus" size={13} />
-              สร้างโฟลเดอร์ย่อย
+              {labelUI(131)}
             </button>
           )}
           <button
@@ -616,7 +617,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
             }}
           >
             <Icon name="pencil" size={13} />
-            เปลี่ยนชื่อ
+            {labelUI(132)}
           </button>
           <button
             className="danger"
@@ -631,7 +632,7 @@ export default function ProjectView({ state }: { state: StoreState }) {
             }}
           >
             <Icon name="trash2" size={13} />
-            ลบ
+            {labelUI(110)}
           </button>
         </div>
       )}

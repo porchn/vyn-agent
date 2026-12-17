@@ -228,6 +228,7 @@ impl Db {
                         | "temp"
                         | "mode"
                         | "model"
+                        | "routes"
                         | "workspaceId"
                         | "planMode"
                         | "specMode"

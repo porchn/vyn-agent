@@ -1,3 +1,4 @@
+import {uiLabel as labelUI} from "../language";
 import {useState,useEffect} from "react";
 import {invoke} from "@tauri-apps/api/core";
 import {store} from "../store";
@@ -32,21 +33,21 @@ export default function DataPanel(){
  useEffect(()=>{void run("status")},[]);
  const button=(action:string,title:string)=><button type="button" className="ghost" disabled={busy} onClick={()=>void run(action)}>{title}</button>;
  return <section className="local-panel">
-   <h2>Data management</h2>
-   {state&&<p><b>{(state.size/1048576).toFixed(2)} MB</b> ในฐานข้อมูล · {state.chats} แชต · {state.notes} ความจำ · {state.runs} รอบงาน</p>}
+   <h2>{labelUI(42)}</h2>
+   {state&&<p><b>{(state.size/1048576).toFixed(2)} {labelUI(43)}</b> {labelUI(44)} {state.chats} {labelUI(45)} {state.notes} {labelUI(46)} {state.runs} {labelUI(47)}</p>}
    <div className="local-row">{button("backup","สำรองฐานข้อมูล")}{button("restore","กู้คืน")}</div>
-   <small>ไฟล์ .vynbackup รวมข้อมูลใน SQLite เท่านั้น ไม่รวมไฟล์งานและการตั้งค่าคีย์ ใช้ชื่อไฟล์ใหม่ทุกครั้ง ไฟล์ไม่ได้เข้ารหัส เก็บไว้ในที่ปลอดภัย</small>
+   <small>{labelUI(48)}</small>
    <div className="local-row">{button("export","ส่งออกแชต")}{button("import","นำเข้าแชต")}</div>
-   <small>JSON รวมคำถามและคำตอบทุกแชต รวมแชตที่ซ่อน นำเข้าเป็นแชตทั่วไปแยกใหม่โดยไม่ให้สิทธิ์เข้าถึงโฟลเดอร์</small>
-   <p>เก็บประวัติ Agent และคะแนน</p>
+   <small>{labelUI(49)}</small>
+   <p>{labelUI(50)}</p>
    <div className="local-row">
-     <select aria-label="อายุประวัติ" className="ctl" disabled={busy} value={period} onChange={e=>select(Number(e.target.value))}>
+     <select aria-label={labelUI(51)} className="ctl" disabled={busy} value={period} onChange={e=>select(Number(e.target.value))}>
        {[0,30,90,365].map(d=><option key={d} value={d}>{d?d+" วัน":"ไม่จำกัด"}</option>)}
      </select>
-     <button className="ghost" disabled={busy||!state||period===state.days} onClick={()=>void run("retention")}>บันทึกระยะเวลา</button>
+     <button className="ghost" disabled={busy||!state||period===state.days} onClick={()=>void run("retention")}>{labelUI(52)}</button>
      {button("maintain","ตรวจสอบและคืนพื้นที่")}{button("status","รีเฟรช")}
    </div>
-   <small>ไม่ลบแชต ความจำ หรือไฟล์สำรองตามอายุ</small>
+   <small>{labelUI(53)}</small>
    {error&&<p role="alert">{error}</p>}
    <p role="status" style={{overflowWrap:"anywhere"}}>{busy?"กำลังดำเนินการ…":message}</p>
  </section>
